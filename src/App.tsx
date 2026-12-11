@@ -27,6 +27,10 @@ import { KnowledgeProfilePanel } from './components/KnowledgeProfilePanel'
 import { PersonalizedPathPanel } from './components/PersonalizedPathPanel'
 import { CourseDiagnosticPanel } from './components/CourseDiagnosticPanel'
 import { TopicStudyPanel } from './components/TopicStudyPanel'
+import { AppLayout, EmptyState, PageHeader, hashForSection, sectionFromHash } from './components/AppLayout'
+import { LandingPage } from './components/LandingPage'
+import { StackQueueDemo } from './components/StackQueueDemo'
+import { AdaptiveLearningPanel } from './components/AdaptiveLearningPanel'
 import { catalog, getMasteryQuestionsForConcept, getQuestionsForConcept } from './content/catalog'
 import { buildAttemptRecord, isAttemptComplete, isResponseComplete } from './domain/assessment'
 import {
@@ -48,7 +52,7 @@ import { diagnoseResponses } from './domain/diagnosis'
 import { buildMasteryResult, canStartMasteryCheck, recordMasteryResult } from './domain/mastery'
 import { buildConceptGraph } from './domain/prerequisiteGraph'
 import { interventions, recordInterventionAttempt, selectIntervention, type Intervention } from './domain/interventions'
-import type { DiagnosticResult, QuestionResponse, TopicDiagnosticResult, View } from './domain/models'
+import type { AppSection, DiagnosticResult, QuestionResponse, TopicDiagnosticResult, View } from './domain/models'
 import { appendAttempt, readProgress, saveProgress } from './storage/progress'
 import './styles.css'
 
@@ -56,6 +60,9 @@ const storage = typeof window === 'undefined' ? undefined : window.localStorage
 
 export default function App() {
   const [view, setView] = useState<View>('home')
+  const [section, setSection] = useState<AppSection>(() =>
+    typeof window !== 'undefined' ? sectionFromHash(window.location.hash) ?? 'landing' : 'landing',
+  )
   const [selectedSubjectId, setSelectedSubjectId] = useState(catalog.subjects[0]?.id ?? '')
   const [selectedConceptId, setSelectedConceptId] = useState('')
   const [questionIndex, setQuestionIndex] = useState(0)
@@ -98,7 +105,7 @@ export default function App() {
   useEffect(() => {
     if (previousView.current === view) return
     previousView.current = view
-    document.querySelector<HTMLElement>('.page-frame h1')?.focus({ preventScroll: true })
+    document.querySelector<HTMLElement>('.workspace-content h1, .landing h1')?.focus({ preventScroll: true })
   }, [view])
 
   useEffect(() => {
@@ -150,12 +157,70 @@ export default function App() {
     }
   }, [studySessionId, coursePlan?.approved])
 
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  const resetBuiltInViewForSection = (next: AppSection) => {
+    const current = viewRef.current
+    if (next === 'report') {
+      setView('report')
+      return
+    }
+    const keepCurrent =
+      ((current === 'diagnostic' || current === 'mastery') && next === 'diagnostic') ||
+      (current === 'submitted' && next === 'adaptive')
+    if (!keepCurrent && (current === 'diagnostic' || current === 'mastery' || current === 'submitted' || current === 'report')) {
+      setView('home')
+    }
+  }
+
+  const navigate = (next: AppSection) => {
+    setSection(next)
+    resetBuiltInViewForSection(next)
+  }
+
+  // Keep the URL hash in sync with the active section so browser Back/Forward
+  // and direct links (#/demo, #/courses, ...) behave sensibly. Plain in-page
+  // anchors (#landing-how) are ignored by sectionFromHash.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const target = hashForSection(section)
+    if (window.location.hash !== target) {
+      window.history.pushState(null, '', target)
+    }
+  }, [section])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onPopState = () => {
+      const parsed = sectionFromHash(window.location.hash)
+      if (!parsed) return
+      setSection(parsed)
+      resetBuiltInViewForSection(parsed)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+    // resetBuiltInViewForSection reads view via viewRef, so subscribing once is safe.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const startAssessment = () => {
     if (!selectedConcept) return
     setResponses([])
     setQuestionIndex(0)
     setStartedAt(new Date().toISOString())
     setView('diagnostic')
+    setSection('diagnostic')
+  }
+
+  const startBuiltInStackQueueDiagnostic = () => {
+    setSelectedSubjectId('dsa')
+    setSelectedConceptId('stack-queue-behavior')
+    setResponses([])
+    setQuestionIndex(0)
+    setStartedAt(new Date().toISOString())
+    setView('diagnostic')
+    setSection('diagnostic')
   }
 
   const updateResponse = (patch: Partial<QuestionResponse>) => {
@@ -184,6 +249,7 @@ export default function App() {
     saveProgress(nextProgress, storage)
     setProgress(nextProgress)
     setView('submitted')
+    setSection('adaptive')
   }
 
   const startMastery = () => {
@@ -194,6 +260,7 @@ export default function App() {
     setQuestionIndex(0)
     setStartedAt(new Date().toISOString())
     setView('mastery')
+    setSection('diagnostic')
   }
 
   const finishMastery = () => {
@@ -204,6 +271,7 @@ export default function App() {
     saveProgress(nextProgress, storage)
     setProgress(nextProgress)
     setView('report')
+    setSection('report')
   }
 
   const recordExercise = (responseId: string) => {
@@ -222,7 +290,7 @@ export default function App() {
     setProgress(nextProgress)
   }
 
-  const goHome = () => setView('home')
+  const goHome = () => { setView('home'); setSection('landing') }
 
   const runBackendCourseAnalysis = async (document: UploadedCourseDocument) => {
     setIsAnalyzingCourse(true)
@@ -339,6 +407,7 @@ export default function App() {
       setDiagnosticStage('question')
       setDiagnosticCurrentTopicIndex(0)
       setDiagnosticResults({})
+      setSection('diagnostic')
     } else {
       setDiagnosticError(result.message)
     }
@@ -366,6 +435,7 @@ export default function App() {
       const nextIndex = diagnosticCurrentTopicIndex + 1
       if (nextIndex >= topics.length) {
         setDiagnosticStage('results')
+        setSection('profile')
         const pathResult = await fetchRecommendationsViaApi(studySessionId)
         if (pathResult.ok) {
           setPersonalizedPath(pathResult.path)
@@ -378,10 +448,11 @@ export default function App() {
     }
   }
 
-  const viewKnowledgeProfile = () => setDiagnosticStage('results')
-  const viewPersonalizedPath = () => setDiagnosticStage('path')
+  const viewKnowledgeProfile = () => { setDiagnosticStage('results'); setSection('profile') }
+  const viewPersonalizedPath = () => { setDiagnosticStage('path'); setSection('path') }
   const restartDiagnostic = () => {
     setDiagnosticStage('question')
+    setSection('diagnostic')
     setDiagnosticCurrentTopicIndex(0)
     setDiagnosticResults({})
     setKnowledgeProfile(null)
@@ -392,238 +463,473 @@ export default function App() {
   const goToTopicStudy = (topicId: string) => {
     setSelectedTopicId(topicId)
     setDiagnosticStage(null)
+    setSection('lesson')
   }
 
-  const returnToPath = () => setDiagnosticStage('path')
-  const returnToResults = () => setDiagnosticStage('results')
+  const returnToPath = () => { setDiagnosticStage('path'); setSection('path') }
+  const returnToResults = () => { setDiagnosticStage('results'); setSection('profile') }
+
+  const resumeCourseLearning = () => {
+    if (!coursePlan?.approved) { navigate('courses'); return }
+    if (personalizedPath?.recommendedNextTopic) {
+      goToTopicStudy(personalizedPath.recommendedNextTopic.topicId)
+    } else if (diagnosticResults && Object.keys(diagnosticResults).length > 0) {
+      viewKnowledgeProfile()
+    } else {
+      void startCourseDiagnostic()
+    }
+  }
+
+  const effectiveSection: AppSection =
+    view === 'submitted' ? 'adaptive'
+    : view === 'diagnostic' || view === 'mastery' ? 'diagnostic'
+    : view === 'report' ? 'report'
+    : section
+
+  const builtInPicker = (
+    <HomeView
+      selectedSubjectId={selectedSubjectId}
+      onSubjectChange={(id) => { setSelectedSubjectId(id); setSelectedConceptId('') }}
+      selectedConceptId={selectedConceptId}
+      onConceptChange={setSelectedConceptId}
+      selectedSubject={selectedSubject}
+      availableConcepts={availableConcepts}
+      selectedConcept={selectedConcept}
+      latestAttempt={latestAttempt}
+      attemptCount={progress.attempts.length}
+      onStart={startAssessment}
+      onReport={() => navigate('report')}
+      onUploadCourse={() => navigate('courses')}
+    />
+  )
+
+  if (section === 'landing' && view === 'home') {
+    return (
+      <LandingPage
+        onStartLearning={() => navigate('overview')}
+        onUploadCourse={() => navigate('courses')}
+        onOpenDemo={() => navigate('demo')}
+        onOpenWorkspace={() => navigate('overview')}
+      >
+        {builtInPicker}
+      </LandingPage>
+    )
+  }
+
+  const recommendedTopic = personalizedPath?.recommendedNextTopic ?? null
+  const overviewStrengths = courseReport?.topics.filter((topic) => topic.masteryStatus === 'mastered') ?? []
+  const overviewImprovements = courseReport?.weakTopics ?? []
+  const assessedCount = knowledgeProfile?.topicsAssessed.length ?? Object.keys(diagnosticResults).length
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <button className="wordmark" onClick={goHome} aria-label="Go to Nexora home">
-          <span className="wordmark-mark">CF</span>
-          <span>Nexora<span className="wordmark-dot">.</span>AI</span>
-        </button>
-        <div className="topbar-meta">
-          <span className="status-dot" aria-hidden="true" />
-          <span>
-            {proxyHealth?.available
-              ? proxyHealth.mode === 'live'
-                ? `Live Gemini (${proxyHealth.model ?? 'gemini'})`
-                : 'Mock backend (no live AI)'
-              : 'Local study mode'}
-          </span>
-        </div>
-        <nav className="topbar-nav" aria-label="Primary navigation">
-          <button className={view === 'home' ? 'nav-link active' : 'nav-link'} onClick={goHome}>Learn</button>
-          <button className={view === 'report' ? 'nav-link active' : 'nav-link'} onClick={() => setView('report')}>My report</button>
-        </nav>
-      </header>
+    <AppLayout activeSection={effectiveSection} onNavigate={navigate} proxyHealth={proxyHealth}>
+      {(view === 'diagnostic' || view === 'mastery') && currentQuestion && selectedConcept && (
+        <DiagnosticView
+          conceptTitle={selectedConcept.title}
+          questions={activeQuestions}
+          sectionLabel={view === 'mastery' ? 'UNSEEN MASTERY CHECK / 02' : 'DIAGNOSTIC / 01'}
+          instruction={view === 'mastery' ? 'Answer independently using both the final answer and your reasoning. These questions were not part of the diagnostic.' : 'Show your reasoning. The signal is in the steps, not only the final answer.'}
+          finishLabel={view === 'mastery' ? 'Finish mastery check' : 'Finish diagnostic'}
+          questionIndex={questionIndex}
+          question={currentQuestion}
+          response={currentResponse}
+          onBack={() => { setView(view === 'mastery' ? 'submitted' : 'home'); if (view !== 'mastery') setSection('overview') }}
+          onAnswer={(selectedOptionId) => updateResponse({ selectedOptionId })}
+          onReasoning={(selectedReasoningId) => updateResponse({ selectedReasoningId })}
+          onPrevious={() => setQuestionIndex((index) => Math.max(0, index - 1))}
+          onNext={() => setQuestionIndex((index) => Math.min(activeQuestions.length - 1, index + 1))}
+          onFinish={view === 'mastery' ? finishMastery : finishAssessment}
+        />
+      )}
 
-      <main className="page-frame">
-        {view === 'home' && (
-          <>
-            <HomeView
-              selectedSubjectId={selectedSubjectId}
-              onSubjectChange={(id) => { setSelectedSubjectId(id); setSelectedConceptId('') }}
-              selectedConceptId={selectedConceptId}
-              onConceptChange={setSelectedConceptId}
-              selectedSubject={selectedSubject}
-              availableConcepts={availableConcepts}
-              selectedConcept={selectedConcept}
-              latestAttempt={latestAttempt}
-              attemptCount={progress.attempts.length}
-              onStart={startAssessment}
-              onReport={() => setView('report')}
-              onUploadCourse={() => document.getElementById('course-upload-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            />
-            <CourseUploadPanel
-              document={uploadedCourse}
-              error={uploadError}
-              analysisError={analysisError}
-              isReading={isReadingUpload}
-              isAnalyzing={isAnalyzingCourse}
-              proxyHealth={proxyHealth}
-              onFileSelected={handleCourseFileSelected}
-              onRetryAnalysis={() => {
-                if (uploadedCourse) {
-                  void runBackendCourseAnalysis(uploadedCourse)
-                }
-              }}
-              onClear={clearUploadedCourse}
-            />
-            {uploadedCourse && (
+      {view === 'submitted' && selectedConcept && latestAttempt && (
+        <SubmittedView
+          conceptTitle={selectedConcept.title}
+          correctCount={latestAttempt.correctCount}
+          totalQuestions={latestAttempt.totalQuestions}
+          diagnosis={latestAttempt.diagnosis}
+          intervention={latestAttempt.diagnosis ? selectIntervention(latestAttempt.diagnosis) : interventions.find((i) => i.id === 'clarify-stack-queue')!}
+          interventionProgress={latestAttempt.interventionProgress}
+          canStartMastery={canStartMasteryCheck(latestAttempt, masteryQuestions)}
+          onExerciseAttempt={recordExercise}
+          onStartMastery={startMastery}
+          onReport={() => navigate('report')}
+          onRetry={startAssessment}
+        />
+      )}
+
+      {view === 'report' && (
+        <ReportView progress={progress} onReset={resetProgress} onLearn={() => navigate('overview')} onStartMastery={startMastery} onResumeIntervention={() => {
+          const attempt = progress.attempts.at(-1)
+          if (!attempt || attempt.masteryResult) return
+          setSelectedConceptId(attempt.conceptId)
+          setView('submitted')
+          setSection('adaptive')
+        }} />
+      )}
+
+      {view === 'home' && section === 'overview' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Student dashboard"
+            title="Welcome back"
+            description={uploadedCourse ? `Continue “${uploadedCourse.fileName}” — your next step is based on your real diagnostic and lesson progress.` : 'Upload course notes or try the built-in diagnostic to see your personalized overview here.'}
+          >
+            <span className="status-badge info">{proxyHealth?.available ? (proxyHealth.mode === 'live' ? 'Live Gemini' : 'Mock backend') : 'Local study mode'}</span>
+          </PageHeader>
+
+          {uploadedCourse ? (
+            <>
+              <section className="next-topic-card" aria-labelledby="overview-next-title">
+                <div>
+                  <span className="next-topic-kicker">{recommendedTopic ? 'Recommended next topic' : 'Next step'}</span>
+                  <h2 id="overview-next-title">{recommendedTopic ? recommendedTopic.topicTitle : !coursePlan ? 'Review the generated outline' : !coursePlan.approved ? 'Approve your learning plan' : 'Begin your diagnostic'}</h2>
+                  <p>{recommendedTopic ? recommendedTopic.reason : !coursePlan ? 'Course analysis is still producing your outline below in My courses.' : !coursePlan.approved ? 'Review and approve the editable outline in My courses to unlock lessons.' : 'Answer foundational and applied reasoning checks to build your knowledge profile.'}</p>
+                </div>
+                <button type="button" className="primary-button" onClick={resumeCourseLearning}>
+                  {recommendedTopic ? 'Resume lesson →' : !coursePlan?.approved ? 'Go to My courses →' : 'Continue →'}
+                </button>
+              </section>
+
+              <div className="overview-grid">
+                <div className="overview-stat">
+                  <span className="label">Course topics</span>
+                  <div className="value">{coursePlan?.topics.length ?? courseReport?.totalTopics ?? 0}</div>
+                  <p>{uploadedCourse.lineCount} source lines · {uploadedCourse.wordCount} words in {uploadedCourse.fileName}</p>
+                </div>
+                <div className="overview-stat">
+                  <span className="label">Diagnostically assessed</span>
+                  <div className="value">{assessedCount}</div>
+                  <p>Topics with answer-and-reasoning diagnostic results.</p>
+                </div>
+                <div className="overview-stat">
+                  <span className="label">Mastered topics</span>
+                  <div className="value">{courseReport?.masteredCount ?? 0}</div>
+                  <p>{progress.attempts.length} built-in diagnostic attempt{progress.attempts.length === 1 ? '' : 's'} completed.</p>
+                </div>
+              </div>
+
+              <div className="two-col">
+                <section className="info-panel" aria-labelledby="overview-strengths-title">
+                  <h2 id="overview-strengths-title">Knowledge strengths</h2>
+                  {overviewStrengths.length > 0 ? (
+                    <ul>{overviewStrengths.map((topic) => <li key={topic.topicId}><strong>{topic.title}</strong> — mastered in lesson checks</li>)}</ul>
+                  ) : (
+                    <p className="muted-copy">No topics are marked mastered yet. Mastered topics from your lesson checks will appear here.</p>
+                  )}
+                </section>
+                <section className="info-panel" aria-labelledby="overview-improvements-title">
+                  <h2 id="overview-improvements-title">Improvements</h2>
+                  {overviewImprovements.length > 0 ? (
+                    <ul>{overviewImprovements.map((topic) => <li key={topic.topicId}><strong>{topic.title}</strong>{topic.signals.length ? ` — ${topic.signals.join(', ')}` : ''}</li>)}</ul>
+                  ) : knowledgeProfile ? (
+                    <p className="muted-copy">No weak topics are currently flagged by your course report.</p>
+                  ) : (
+                    <p className="muted-copy">Complete the diagnostic to surface topics that need a second look.</p>
+                  )}
+                </section>
+              </div>
+
               <CourseDashboardPanel
                 document={uploadedCourse}
                 plan={coursePlan}
                 report={courseReport}
                 profile={knowledgeProfile}
                 path={personalizedPath}
-                onResume={() => {
-                  if (!coursePlan?.approved) return
-                  if (personalizedPath?.recommendedNextTopic) {
-                    setSelectedTopicId(personalizedPath.recommendedNextTopic.topicId)
-                    setDiagnosticStage(null)
-                  } else if (diagnosticResults && Object.keys(diagnosticResults).length > 0) {
-                    setDiagnosticStage('results')
-                  } else {
-                    void startCourseDiagnostic()
-                  }
-                }}
+                onResume={resumeCourseLearning}
               />
-            )}
-            {coursePlan && (
-              <CourseOutlinePanel
-                plan={coursePlan}
-                isSaving={isSavingPlan}
-                saveError={planSaveError}
-                onRenameTopic={(topicId, nextTitle) =>
-                  void updateAndPersistPlan(renamePlanTopic(coursePlan, topicId, nextTitle), true)
-                }
-                onMoveTopic={(topicId, direction) =>
-                  void updateAndPersistPlan(movePlanTopic(coursePlan, topicId, direction), true)
-                }
-                onRemoveTopic={(topicId) =>
-                  void updateAndPersistPlan(removePlanTopic(coursePlan, topicId), true)
-                }
-                onAddTopic={(title) =>
-                  void updateAndPersistPlan(addPlanTopic(coursePlan, title), true)
-                }
-                onApprovePlan={() =>
-                  void updateAndPersistPlan(approveCoursePlan(coursePlan))
-                }
-                onReopenPlan={() => {
-                  void updateAndPersistPlan(reopenCoursePlan(coursePlan), true)
-                }}
-              />
-            )}
-            {uploadedCourse && coursePlan?.approved && diagnosticStage === null && personalizedPath === null && (
-              <DiagnosticIntroduction
-                courseFileName={uploadedCourse.fileName}
-                topicCount={coursePlan.topics.length}
-                onStart={startCourseDiagnostic}
-                error={diagnosticError}
-              />
-            )}
-            {uploadedCourse && coursePlan?.approved && diagnosticStage === 'question' && (
-              <CourseDiagnosticPanel
-                plan={coursePlan}
-                document={uploadedCourse}
-                sessionId={studySessionId}
-                currentTopicIndex={diagnosticCurrentTopicIndex}
-                topicResults={diagnosticResults}
-                packageCache={topicStudyCache}
-                onPackageCached={(key, pkg) =>
-                  setTopicStudyCache((prev) => ({ ...prev, [key]: pkg }))
-                }
-                onSubmit={(topicId, foundational, applied) =>
-                  void submitCourseDiagnosticAnswer(topicId, foundational, applied)
-                }
-                isLoading={diagnosticIsLoading}
-                error={diagnosticError}
-              />
-            )}
-            {uploadedCourse && coursePlan?.approved && diagnosticStage === 'results' && (
-              <KnowledgeProfilePanel
-                profile={knowledgeProfile}
-                diagnosticResults={diagnosticResults}
-                plan={coursePlan}
-                onViewPath={viewPersonalizedPath}
-                onRestart={restartDiagnostic}
-              />
-            )}
-            {uploadedCourse && coursePlan?.approved && diagnosticStage === 'path' && (
-              <PersonalizedPathPanel
-                path={personalizedPath}
-                profile={knowledgeProfile}
-                plan={coursePlan}
-                onStartTopic={(topicId) => {
-                  setDiagnosticStage(null)
-                  void goToTopicStudy(topicId)
-                }}
-                onBackToResults={viewKnowledgeProfile}
-              />
-            )}
-            {uploadedCourse && coursePlan?.approved && diagnosticStage === null && personalizedPath !== null && (
-              <TopicStudyPanel
-                document={uploadedCourse}
-                plan={coursePlan}
-                sessionId={studySessionId}
-                proxyHealth={proxyHealth}
-                packageCache={topicStudyCache}
-                topicProgressMap={topicProgressMap}
-                courseReport={courseReport}
-                knowledgeProfile={knowledgeProfile}
-                initialTopicId={selectedTopicId || undefined}
-                onProxyHealthUpdate={setProxyHealth}
-                onPackageCached={(key, pkg) =>
-                  setTopicStudyCache((prev) => ({ ...prev, [key]: pkg }))
-                }
-                onProgressUpdated={(updatedTopicProgress, nextReport) => {
-                  setTopicProgressMap((prev) => ({
-                    ...prev,
-                    [updatedTopicProgress.topicId]: updatedTopicProgress,
-                  }))
-                  setCourseReport(nextReport)
-                }}
-                onReturnToPath={returnToPath}
-                onReturnToResults={returnToResults}
-              />
-            )}
-          </>
-        )}
+            </>
+          ) : (
+            <EmptyState
+              title="Start with your course material"
+              description="Upload .txt or .md course notes to generate a learning outline, or try the built-in Stack vs. Queue diagnostic first."
+            >
+              <button type="button" className="primary-button" onClick={() => navigate('courses')}>Upload course material →</button>
+              <button type="button" className="secondary-button" onClick={() => navigate('landing')}>Try the built-in diagnostic</button>
+              <button type="button" className="secondary-button" onClick={() => navigate('demo')}>Open Stack vs. Queue demo</button>
+            </EmptyState>
+          )}
+        </div>
+      )}
 
-        {(view === 'diagnostic' || view === 'mastery') && currentQuestion && selectedConcept && (
-          <DiagnosticView
-            conceptTitle={selectedConcept.title}
-            questions={activeQuestions}
-            sectionLabel={view === 'mastery' ? 'UNSEEN MASTERY CHECK / 02' : 'DIAGNOSTIC / 01'}
-            instruction={view === 'mastery' ? 'Answer independently using both the final answer and your reasoning. These questions were not part of the diagnostic.' : 'Show your reasoning. The signal is in the steps, not only the final answer.'}
-            finishLabel={view === 'mastery' ? 'Finish mastery check' : 'Finish diagnostic'}
-            questionIndex={questionIndex}
-            question={currentQuestion}
-            response={currentResponse}
-            onBack={() => setView(view === 'mastery' ? 'submitted' : 'home')}
-            onAnswer={(selectedOptionId) => updateResponse({ selectedOptionId })}
-            onReasoning={(selectedReasoningId) => updateResponse({ selectedReasoningId })}
-            onPrevious={() => setQuestionIndex((index) => Math.max(0, index - 1))}
-            onNext={() => setQuestionIndex((index) => Math.min(activeQuestions.length - 1, index + 1))}
-            onFinish={view === 'mastery' ? finishMastery : finishAssessment}
+      {view === 'home' && section === 'courses' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="My courses"
+            title="Your course. Your learning journey."
+            description="Upload plain-text or Markdown notes, review the editable outline, and approve your learning path before lessons are generated."
           />
-        )}
-
-        {view === 'submitted' && selectedConcept && latestAttempt && (
-          <SubmittedView
-            conceptTitle={selectedConcept.title}
-            correctCount={latestAttempt.correctCount}
-            totalQuestions={latestAttempt.totalQuestions}
-            diagnosis={latestAttempt.diagnosis}
-            intervention={latestAttempt.diagnosis ? selectIntervention(latestAttempt.diagnosis) : interventions.find((i) => i.id === 'clarify-stack-queue')!}
-            interventionProgress={latestAttempt.interventionProgress}
-            canStartMastery={canStartMasteryCheck(latestAttempt, masteryQuestions)}
-            onExerciseAttempt={recordExercise}
-            onStartMastery={startMastery}
-            onReport={() => setView('report')}
-            onRetry={startAssessment}
+          <CourseUploadPanel
+            document={uploadedCourse}
+            error={uploadError}
+            analysisError={analysisError}
+            isReading={isReadingUpload}
+            isAnalyzing={isAnalyzingCourse}
+            proxyHealth={proxyHealth}
+            onFileSelected={handleCourseFileSelected}
+            onRetryAnalysis={() => {
+              if (uploadedCourse) {
+                void runBackendCourseAnalysis(uploadedCourse)
+              }
+            }}
+            onClear={clearUploadedCourse}
           />
-        )}
+          {coursePlan && (
+            <CourseOutlinePanel
+              plan={coursePlan}
+              isSaving={isSavingPlan}
+              saveError={planSaveError}
+              onRenameTopic={(topicId, nextTitle) =>
+                void updateAndPersistPlan(renamePlanTopic(coursePlan, topicId, nextTitle), true)
+              }
+              onMoveTopic={(topicId, direction) =>
+                void updateAndPersistPlan(movePlanTopic(coursePlan, topicId, direction), true)
+              }
+              onRemoveTopic={(topicId) =>
+                void updateAndPersistPlan(removePlanTopic(coursePlan, topicId), true)
+              }
+              onAddTopic={(title) =>
+                void updateAndPersistPlan(addPlanTopic(coursePlan, title), true)
+              }
+              onApprovePlan={() =>
+                void updateAndPersistPlan(approveCoursePlan(coursePlan))
+              }
+              onReopenPlan={() => {
+                void updateAndPersistPlan(reopenCoursePlan(coursePlan), true)
+              }}
+            />
+          )}
+          {uploadedCourse && coursePlan?.approved && (
+            <section className="next-topic-card" aria-labelledby="courses-next-title">
+              <div>
+                <span className="next-topic-kicker">Plan approved</span>
+                <h2 id="courses-next-title">Begin the diagnostic assessment</h2>
+                <p>Answer one foundational and one applied reasoning question per topic to build your knowledge profile and personalized path.</p>
+              </div>
+              <button type="button" className="primary-button" onClick={() => void startCourseDiagnostic()}>Begin diagnostic →</button>
+            </section>
+          )}
+        </div>
+      )}
 
-        {view === 'report' && (
-          <ReportView progress={progress} onReset={resetProgress} onLearn={goHome} onStartMastery={startMastery} onResumeIntervention={() => {
-            const attempt = progress.attempts.at(-1)
-            if (!attempt || attempt.masteryResult) return
-            setSelectedConceptId(attempt.conceptId)
-            setView('submitted')
-          }} />
-        )}
-      </main>
+      {view === 'home' && section === 'diagnostic' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Diagnostic assessment"
+            title="Answer and reasoning, evaluated independently"
+            description="For each topic you choose an answer and the reasoning behind it. Correct answers with weak reasoning are not treated as mastery."
+          />
+          {uploadedCourse && coursePlan?.approved && diagnosticStage === 'question' && null}
+          {uploadedCourse && coursePlan?.approved && diagnosticStage === null && personalizedPath === null && (
+            <DiagnosticIntroduction
+              courseFileName={uploadedCourse.fileName}
+              topicCount={coursePlan.topics.length}
+              onStart={startCourseDiagnostic}
+              error={diagnosticError}
+            />
+          )}
+          {uploadedCourse && coursePlan?.approved && (diagnosticStage === 'results' || diagnosticStage === 'path' || (diagnosticStage === null && personalizedPath !== null)) && (
+            <EmptyState
+              title="Course diagnostic already captured"
+              description="Your diagnostic results are saved. View your knowledge profile or continue on your personalized learning path."
+            >
+              <button type="button" className="primary-button" onClick={viewKnowledgeProfile}>View knowledge profile →</button>
+              <button type="button" className="secondary-button" onClick={viewPersonalizedPath}>View learning path</button>
+            </EmptyState>
+          )}
+          {(!uploadedCourse || !coursePlan?.approved) && (
+            <EmptyState
+              title="No approved course plan yet"
+              description="Upload course notes and approve the learning outline first — or start the built-in Stack vs. Queue diagnostic, which checks answer and reasoning independently."
+            >
+              <button type="button" className="primary-button" onClick={() => navigate('courses')}>Upload a course →</button>
+              <button type="button" className="secondary-button" onClick={startBuiltInStackQueueDiagnostic}>Start built-in diagnostic</button>
+            </EmptyState>
+          )}
+        </div>
+      )}
 
-      <footer className="site-footer">
-        <span>Nexora · diagnostic learning lab</span>
-        <span>Progress stays in this browser</span>
-      </footer>
-    </div>
+      {view === 'home' && section === 'profile' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Knowledge profile"
+            title="What your diagnostic actually showed"
+            description="Qualitative understanding states per topic — demonstrated, partial, or needs work — never invented percentage scores."
+          />
+          {uploadedCourse && coursePlan?.approved && (knowledgeProfile || Object.keys(diagnosticResults).length > 0) ? (
+            <KnowledgeProfilePanel
+              profile={knowledgeProfile}
+              diagnosticResults={diagnosticResults}
+              plan={coursePlan}
+              onViewPath={viewPersonalizedPath}
+              onRestart={restartDiagnostic}
+            />
+          ) : (
+            <EmptyState
+              title="No knowledge profile yet"
+              description="Complete the diagnostic assessment for your approved course plan and your topic-by-topic understanding states will appear here."
+            >
+              <button type="button" className="primary-button" onClick={() => navigate(coursePlan?.approved ? 'diagnostic' : 'courses')}>{coursePlan?.approved ? 'Go to diagnostic →' : 'Upload a course →'}</button>
+            </EmptyState>
+          )}
+        </div>
+      )}
+
+      {view === 'home' && section === 'path' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Personalized learning path"
+            title="Your next topic, based on your diagnostic"
+            description="Current, recommended, remaining, and completed topics in one sequence. Opening a topic starts its grounded lesson."
+          />
+          {uploadedCourse && coursePlan?.approved ? (
+            <PersonalizedPathPanel
+              path={personalizedPath}
+              profile={knowledgeProfile}
+              plan={coursePlan}
+              onStartTopic={(topicId) => goToTopicStudy(topicId)}
+              onBackToResults={viewKnowledgeProfile}
+            />
+          ) : (
+            <EmptyState
+              title="No personalized path yet"
+              description="Your path is generated from your diagnostic results. Approve a course plan and complete the diagnostic to see it here."
+            >
+              <button type="button" className="primary-button" onClick={() => navigate(coursePlan?.approved ? 'diagnostic' : 'courses')}>{coursePlan?.approved ? 'Go to diagnostic →' : 'Upload a course →'}</button>
+            </EmptyState>
+          )}
+        </div>
+      )}
+
+      {view === 'home' && section === 'lesson' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="AI lesson"
+            title="Grounded in your course notes"
+            description="Explanations are validated against your uploaded source text. Inspect the cited source lines under Source References."
+          />
+          {uploadedCourse && coursePlan?.approved && personalizedPath !== null ? null : (
+            <EmptyState
+              title={uploadedCourse && coursePlan?.approved ? 'Complete the diagnostic to unlock your lesson' : 'No lesson is available yet'}
+              description={uploadedCourse && coursePlan?.approved ? 'Your personalized path generates the recommended next topic. Complete the diagnostic, then open the topic from your learning path.' : 'Upload course notes, approve the learning plan, and complete the diagnostic. Lessons are then generated from your own source text.'}
+            >
+              <button type="button" className="primary-button" onClick={() => navigate(coursePlan?.approved ? 'diagnostic' : 'courses')}>{coursePlan?.approved ? 'Go to diagnostic →' : 'Upload a course →'}</button>
+              {coursePlan?.approved && <button type="button" className="secondary-button" onClick={viewPersonalizedPath}>View learning path</button>}
+            </EmptyState>
+          )}
+        </div>
+      )}
+
+      {view === 'home' && section === 'adaptive' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Adaptive learning"
+            title="Adaptive Learning Dashboard"
+            description="How Nexora turns a diagnostic signal into a targeted intervention, guided practice, and tracked improvement."
+          >
+            <span className="status-badge attention">Adaptive engine</span>
+          </PageHeader>
+          <AdaptiveLearningPanel
+            plan={coursePlan}
+            knowledgeProfile={knowledgeProfile}
+            personalizedPath={personalizedPath}
+            courseReport={courseReport}
+            builtInSummary={{
+              attemptCount: progress.attempts.length,
+              latestCorrect: latestAttempt ? `${latestAttempt.correctCount}/${latestAttempt.totalQuestions} reasoning signals` : null,
+              diagnosisLabel: latestAttempt?.diagnosis?.primary?.label
+                ?? (latestAttempt?.diagnosis?.status === 'ambiguous' ? 'Ambiguous evidence' : latestAttempt?.diagnosis ? 'Insufficient evidence for one misconception' : null),
+              interventionCompleted: Boolean(latestAttempt?.interventionProgress?.completed),
+              interventionState: latestAttempt?.interventionProgress?.completed
+                ? 'Completed'
+                : latestAttempt?.interventionProgress?.attempted
+                  ? 'Attempt recorded — practice again in your report'
+                  : latestAttempt
+                    ? 'Targeted exercise available in your report'
+                    : 'No built-in intervention yet',
+            }}
+            onOpenLesson={(topicId) => goToTopicStudy(topicId)}
+            onGoDiagnostic={() => navigate('diagnostic')}
+            onGoReport={() => navigate('report')}
+            onGoDemo={() => navigate('demo')}
+          />
+        </div>
+      )}
+
+      {view === 'home' && section === 'demo' && (
+        <div className="section-stack">
+          <PageHeader
+            kicker="Demonstrations"
+            title="Stack vs Queue Demonstration"
+            description="Add the same values to both structures and remove them: a stack returns the newest value first (LIFO), a queue returns the oldest first (FIFO)."
+          />
+          {null}
+        </div>
+      )}
+
+      {/* Panels with transient in-progress state stay mounted while hidden so
+          navigating between sections (or Back/Forward) does not lose answers,
+          lesson check selections, or demo contents. Persisted student state
+          already lives in App/backend storage. */}
+      {view === 'home' && uploadedCourse && coursePlan?.approved && diagnosticStage === 'question' && (
+        <div hidden={section !== 'diagnostic'}>
+          <CourseDiagnosticPanel
+            plan={coursePlan}
+            document={uploadedCourse}
+            sessionId={studySessionId}
+            currentTopicIndex={diagnosticCurrentTopicIndex}
+            topicResults={diagnosticResults}
+            packageCache={topicStudyCache}
+            onPackageCached={(key, pkg) =>
+              setTopicStudyCache((prev) => ({ ...prev, [key]: pkg }))
+            }
+            onSubmit={(topicId, foundational, applied) =>
+              void submitCourseDiagnosticAnswer(topicId, foundational, applied)
+            }
+            isLoading={diagnosticIsLoading}
+            error={diagnosticError}
+          />
+        </div>
+      )}
+
+      {view === 'home' && uploadedCourse && coursePlan?.approved && personalizedPath !== null && (
+        <div hidden={section !== 'lesson'}>
+          <TopicStudyPanel
+            key={selectedTopicId || 'lesson'}
+            document={uploadedCourse}
+            plan={coursePlan}
+            sessionId={studySessionId}
+            proxyHealth={proxyHealth}
+            packageCache={topicStudyCache}
+            topicProgressMap={topicProgressMap}
+            courseReport={courseReport}
+            knowledgeProfile={knowledgeProfile}
+            initialTopicId={selectedTopicId || undefined}
+            onProxyHealthUpdate={setProxyHealth}
+            onPackageCached={(key, pkg) =>
+              setTopicStudyCache((prev) => ({ ...prev, [key]: pkg }))
+            }
+            onProgressUpdated={(updatedTopicProgress, nextReport) => {
+              setTopicProgressMap((prev) => ({
+                ...prev,
+                [updatedTopicProgress.topicId]: updatedTopicProgress,
+              }))
+              setCourseReport(nextReport)
+            }}
+            onReturnToPath={returnToPath}
+            onReturnToResults={returnToResults}
+          />
+        </div>
+      )}
+
+      {view === 'home' && (
+        <div hidden={section !== 'demo'}>
+          <StackQueueDemo onStartBuiltInDiagnostic={startBuiltInStackQueueDiagnostic} />
+        </div>
+      )}
+    </AppLayout>
   )
+
 }
 
 type HomeViewProps = {

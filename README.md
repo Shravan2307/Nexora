@@ -4,7 +4,7 @@ Nexora is a local-first educational diagnostic platform for identifying conceptu
 
 Its learning loop is:
 
-> Student reasoning → misconception diagnosis → targeted intervention → prerequisite review → unseen mastery check → learning report
+> Student reasoning â†’ misconception diagnosis â†’ targeted intervention â†’ prerequisite review â†’ unseen mastery check â†’ learning report
 
 ## Problem statement
 
@@ -12,11 +12,11 @@ Students upload course material but have no way to turn that material into a str
 
 ## Solution
 
-Nexora lets a student upload their own course notes (`.txt` or `.md`), analyzes and extracts topics, builds an approvable learning plan, runs a diagnostic assessment, generates source-grounded AI lessons with citations, classifies learning gaps, creates targeted interventions, and tracks improvement — all persisted in a file-backed session store, with mock mode available offline.
+Nexora lets a student upload their own course notes (`.txt` or `.md`), analyzes and extracts topics, builds an approvable learning plan, runs a diagnostic assessment, generates source-grounded AI lessons with citations, classifies learning gaps, creates targeted interventions, and tracks improvement â€” all persisted in a file-backed session store, with mock mode available offline.
 
 ## Current state
 
-Phases 0–5 and the Course-to-Mastery milestones are implemented. The app includes structured diagnostic assessment, deterministic misconception rules, targeted authored interventions, interactive exercises, persisted local progress, a prerequisite concept graph, course upload and outline approval, topic-aware RAG, backend-authoritative topic checks, a knowledge profile, personalized recommendations, and an unseen post-intervention mastery check.
+Phases 0â€“5 and the Course-to-Mastery milestones are implemented. The app includes structured diagnostic assessment, deterministic misconception rules, targeted authored interventions, interactive exercises, persisted local progress, a prerequisite concept graph, course upload and outline approval, topic-aware RAG, backend-authoritative topic checks, a knowledge profile, personalized recommendations, and an unseen post-intervention mastery check.
 
 The current concept is Stack vs. Queue behavior. Its graph connects the existing LIFO, FIFO, and operation-tracing prerequisite identifiers. A supported diagnosed misconception can highlight a likely practice focus. Uncertain diagnoses show the relationships without flagging a prerequisite.
 
@@ -24,12 +24,12 @@ For the course workflow, the backend stores the uploaded course, approved plan, 
 
 Read these files before continuing:
 
-- `ARCHITECTURE.md` — system design and content model.
-- `PROJECT_STATUS.md` — completed work, verification results, and checkpoint.
-- `NEXT_STEPS.md` — implementation map and next-session handoff.
-- `TODO.md` — current outcome checklist.
-- `DEMO_GUIDE.md` — five-topic course demonstration flow and honest live/mock notes.
-- `IMPLEMENTATION_AUDIT.md` — completion matrix, limitations, and final implementation-pass changes.
+- `ARCHITECTURE.md` â€” system design and content model.
+- `PROJECT_STATUS.md` â€” completed work, verification results, and checkpoint.
+- `NEXT_STEPS.md` â€” implementation map and next-session handoff.
+- `TODO.md` â€” current outcome checklist.
+- `DEMO_GUIDE.md` â€” five-topic course demonstration flow and honest live/mock notes.
+- `IMPLEMENTATION_AUDIT.md` â€” completion matrix, limitations, and final implementation-pass changes.
 
 ## Features
 
@@ -59,3 +59,54 @@ The course uploader currently supports UTF-8 `.txt` and `.md` files up to 250 KB
 For the original local diagnostic, `npm run dev` is sufficient. The application does not require authentication or an external database.
 
 To start a demo with a fresh local state, open **My report**, choose **Clear local progress**, then return to learning. Progress is stored in this browser only.
+
+## Production Deployment
+
+Nexora is deployed as two independent services:
+
+- **Backend (Node.js):** Render web service with a persistent disk at `/var/data`
+- **Frontend (React + Vite):** Vercel with SPA routing
+
+See `DEPLOYMENT.md` for exact dashboard configuration and deployment steps.
+
+### Environment variables
+
+**Backend (Render):**
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `NODE_ENV` | Production flag | `production` |
+| `PORT` | Render-provided port | `10000` |
+| `DATA_DIR` | Persistent storage mount | `/var/data` |
+| `COURSE_STORE_PATH` | Session store file path | `/var/data/courseStore.json` |
+| `AI_PROVIDER` | `mock` (default) or `gemini` | `mock` |
+| `AI_SESSION_LIMIT` | Per-session request cap | `10` |
+| `AI_GLOBAL_LIMIT` | Global request cap | `30` |
+| `GEMINI_MODEL` | Gemini generation model | `gemini-3.5-flash-lite` |
+| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model | `gemini-embedding-001` |
+| `GEMINI_API_KEY` | Server-only, set in Render dashboard | (never in repo) |
+| `ALLOWED_ORIGINS` | Comma-separated allowed CORS origins | `https://app.vercel.app` |
+
+**Frontend (Vercel):**
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `VITE_API_BASE_URL` | Deployed Render backend URL | `https://nexora-api.onrender.com` |
+
+Never prefix secrets with `VITE_`. `GEMINI_API_KEY` is server-only and must never be exposed to the browser.
+
+### Health endpoint
+
+`GET /api/health` returns the backend status, provider mode (`mock` or `live`), remaining session calls, and RAG diagnostics. Use this for Render health checks.
+
+### Mock vs live mode
+
+- **Mock mode** (`AI_PROVIDER=mock`, default): Deterministic grounded lessons, no API key required, safe for demos.
+- **Live Gemini mode** (`AI_PROVIDER=gemini` + `GEMINI_API_KEY`): Real Gemini calls with citation validation and grounded-quote enforcement.
+
+### Security notes
+
+- Authentication is not implemented; session isolation is by `x-session-id` header only.
+- No production-grade multi-user security.
+- All data persists to a file-backed JSON store under `DATA_DIR` (`/var/data` on Render).
+- Render free tier uses an ephemeral filesystem; course data will not survive redeploys. A paid service with a persistent disk is required for durable storage.

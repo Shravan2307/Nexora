@@ -249,7 +249,7 @@ export function CourseOutlinePanel({
                 disabled={plan.topics.length === 0 || isSaving}
                 onClick={onApprovePlan}
               >
-                {isSaving ? 'Saving plan…' : 'Approve study plan'} <span>→</span>
+                {isSaving ? 'Saving plan…' : 'Approve learning path'} <span>→</span>
               </button>
             </>
           )}

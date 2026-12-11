@@ -39,12 +39,14 @@ export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.co
 export const MAX_COURSE_UPLOAD_BYTES = 250 * 1024
 
 export const DEFAULT_PROXY_CONFIG = {
-  port: Number(process.env.AI_PROXY_PORT || 8787),
+  port: Number(process.env.PORT || process.env.AI_PROXY_PORT || 8787),
+  host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1',
   provider: (process.env.AI_PROVIDER || 'mock').toLowerCase(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   geminiModel: process.env.GEMINI_MODEL || VERIFIED_GEMINI_MODEL,
   geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || VERIFIED_GEMINI_EMBEDDING_MODEL,
   geminiBaseUrl: process.env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE_URL,
+  dataDir: process.env.DATA_DIR || 'server/data',
   maxInputChars: 6000,
   maxAnalysisChars: 30000,
   maxOutputTokens: 1600,
@@ -57,7 +59,8 @@ export const DEFAULT_PROXY_CONFIG = {
   maxSessionCalls: Number(process.env.AI_SESSION_LIMIT || 10),
   maxGlobalCalls: Number(process.env.AI_GLOBAL_LIMIT || 30),
   requestTimeoutMs: 15000,
-  storePath: process.env.COURSE_STORE_PATH || '',
+  storePath: process.env.COURSE_STORE_PATH || (process.env.DATA_DIR ? path.join(process.env.DATA_DIR, 'courseStore.json') : ''),
+  allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean),
 }
 
 export const parseEnvContent = (raw) => {
@@ -773,9 +776,37 @@ export const createProxyHandler = (customConfig = {}) => {
   }
 
   return async (req, res) => {
-    const sendJson = (statusCode, payload) => {
-      res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' })
+    const corsHeaders = () => {
+      const origin = req.headers?.origin || ''
+      const allowed = config.allowedOrigins.length > 0
+        ? config.allowedOrigins.includes(origin)
+        : true
+      if (!allowed) return {}
+      return {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, x-session-id',
+        'Access-Control-Max-Age': '86400',
+      }
+    }
+
+    const sendJson = (statusCode, payload, extraHeaders = {}) => {
+      res.writeHead(statusCode, {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...corsHeaders(),
+        ...extraHeaders,
+      })
       res.end(JSON.stringify(payload))
+    }
+
+    // Handle CORS preflight requests.
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        ...corsHeaders(),
+        'Content-Length': '0',
+      })
+      res.end()
+      return
     }
 
     const urlPath = (req.url || '/').split('?')[0]
@@ -1857,7 +1888,8 @@ export const startProxyServer = (customConfig = {}) => {
   const fileEnv = loadServerEnvFile()
   const mergedConfig = {
     ...DEFAULT_PROXY_CONFIG,
-    port: Number(process.env.AI_PROXY_PORT || fileEnv.AI_PROXY_PORT || DEFAULT_PROXY_CONFIG.port),
+    port: Number(process.env.PORT || process.env.AI_PROXY_PORT || fileEnv.AI_PROXY_PORT || DEFAULT_PROXY_CONFIG.port),
+    host: process.env.NODE_ENV === 'production' ? '0.0.0.0' : (fileEnv.HOST || DEFAULT_PROXY_CONFIG.host),
     provider: (process.env.AI_PROVIDER || fileEnv.AI_PROVIDER || DEFAULT_PROXY_CONFIG.provider).toLowerCase(),
     geminiApiKey: process.env.GEMINI_API_KEY || fileEnv.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || fileEnv.GEMINI_MODEL || DEFAULT_PROXY_CONFIG.geminiModel,
@@ -1866,20 +1898,22 @@ export const startProxyServer = (customConfig = {}) => {
       || fileEnv.GEMINI_EMBEDDING_MODEL
       || DEFAULT_PROXY_CONFIG.geminiEmbeddingModel,
     geminiBaseUrl: process.env.GEMINI_BASE_URL || fileEnv.GEMINI_BASE_URL || DEFAULT_PROXY_CONFIG.geminiBaseUrl,
+    dataDir: process.env.DATA_DIR || fileEnv.DATA_DIR || DEFAULT_PROXY_CONFIG.dataDir,
     maxSessionCalls: Number(process.env.AI_SESSION_LIMIT || fileEnv.AI_SESSION_LIMIT || DEFAULT_PROXY_CONFIG.maxSessionCalls),
     maxGlobalCalls: Number(process.env.AI_GLOBAL_LIMIT || fileEnv.AI_GLOBAL_LIMIT || DEFAULT_PROXY_CONFIG.maxGlobalCalls),
-    storePath: process.env.COURSE_STORE_PATH || fileEnv.COURSE_STORE_PATH || 'server/data/courseStore.json',
+    storePath: process.env.COURSE_STORE_PATH || fileEnv.COURSE_STORE_PATH || DEFAULT_PROXY_CONFIG.storePath,
+    allowedOrigins: (process.env.ALLOWED_ORIGINS || fileEnv.ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean),
     ...customConfig,
   }
 
   const handler = createProxyHandler(mergedConfig)
   const server = http.createServer(handler)
   server.requestTimeout = mergedConfig.requestTimeoutMs
-  server.listen(mergedConfig.port, '127.0.0.1', () => {
+  server.listen(mergedConfig.port, mergedConfig.host, () => {
     const statusLabel = mergedConfig.provider === 'gemini'
       ? `gemini mode (model: ${mergedConfig.geminiModel}, key configured: ${isNonEmptyString(mergedConfig.geminiApiKey)})`
       : 'mock mode (no live API key used)'
-    console.log(`Nexora backend listening on http://127.0.0.1:${mergedConfig.port} [${statusLabel}]`)
+    console.log(`Nexora backend listening on http://${mergedConfig.host}:${mergedConfig.port} [${statusLabel}]`)
   })
   return server
 }

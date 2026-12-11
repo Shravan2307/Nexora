@@ -79,6 +79,20 @@ export interface TopicQuestionResultRecord {
   updatedAt: string
 }
 
+/**
+ * Resolves the absolute API URL for a given path.
+ *
+ * Development: returns the path as-is so the Vite proxy (/) routes to the local backend.
+ * Production: prepends VITE_API_BASE_URL so requests reach the deployed Render backend.
+ * VITE_ variables are exposed to the browser; never put GEMINI_API_KEY or other secrets here.
+ */
+export const getApiUrl = (path: string): string => {
+  const base = typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+    ? String(import.meta.env.VITE_API_BASE_URL).replace(/\/$/, '')
+    : ''
+  return base ? `${base}${path}` : path
+}
+
 export interface TopicProgressRecord {
   topicId: string
   questionResults: Record<string, TopicQuestionResultRecord>
@@ -193,7 +207,7 @@ export const checkAiProxyHealth = async (
   const timer = setTimeout(() => controller.abort(), 3000)
 
   try {
-    const response = await fetchImpl('/api/health', {
+    const response = await fetchImpl(getApiUrl('/api/health'), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
       signal: controller.signal,
@@ -249,7 +263,7 @@ export const analyzeCourseViaApi = async (
   const timer = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetchImpl('/api/course/analyze', {
+    const response = await fetchImpl(getApiUrl('/api/course/analyze'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -313,7 +327,7 @@ export const saveCoursePlanViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl('/api/course/plan', {
+    const response = await fetchImpl(getApiUrl('/api/course/plan'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -351,7 +365,7 @@ export const requestTopicStudyPackage = async (
   const timer = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetchImpl('/api/ai/topic-study', {
+    const response = await fetchImpl(getApiUrl('/api/ai/topic-study'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -430,7 +444,7 @@ export const evaluateTopicAnswerViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl('/api/course/evaluate', {
+    const response = await fetchImpl(getApiUrl('/api/course/evaluate'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -476,7 +490,7 @@ export const fetchCourseStateViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: true; state: CourseStateResponse } | { ok: false }> => {
   try {
-    const response = await fetchImpl('/api/course/state', {
+    const response = await fetchImpl(getApiUrl('/api/course/state'), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -494,7 +508,7 @@ export const clearCourseStateViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<boolean> => {
   try {
-    const response = await fetchImpl('/api/course/state', {
+    const response = await fetchImpl(getApiUrl('/api/course/state'), {
       method: 'DELETE',
       headers: { 'x-session-id': sessionId },
     })
@@ -543,7 +557,7 @@ export const startDiagnosticViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl('/api/course/diagnostic/start', {
+    const response = await fetchImpl(getApiUrl('/api/course/diagnostic/start'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -583,7 +597,7 @@ export const submitDiagnosticViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl('/api/course/diagnostic/submit', {
+    const response = await fetchImpl(getApiUrl('/api/course/diagnostic/submit'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -618,7 +632,7 @@ export const fetchDiagnosticStateViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: true; diagnostic: unknown; knowledgeProfile: KnowledgeProfile | null } | { ok: false }> => {
   try {
-    const response = await fetchImpl('/api/course/diagnostic/state', {
+    const response = await fetchImpl(getApiUrl('/api/course/diagnostic/state'), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -635,7 +649,7 @@ export const fetchKnowledgeProfileViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: true; knowledgeProfile: KnowledgeProfile | null; diagnostic: unknown | null } | { ok: false }> => {
   try {
-    const response = await fetchImpl('/api/course/knowledge-profile', {
+    const response = await fetchImpl(getApiUrl('/api/course/knowledge-profile'), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -652,7 +666,7 @@ export const fetchRecommendationsViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: true; path: PersonalizedPath } | { ok: false; code: ApiErrorCode; message: string }> => {
   try {
-    const response = await fetchImpl('/api/course/recommendations', {
+    const response = await fetchImpl(getApiUrl('/api/course/recommendations'), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -726,7 +740,7 @@ const adaptiveFetch = async <T>(
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(url, {
+    const response = await fetchImpl(getApiUrl(url), {
       method: options.method ?? 'GET',
       headers: {
         'Content-Type': 'application/json',
@@ -775,7 +789,7 @@ export const getLearningGapViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(`/api/course/adaptive/learning-gap/${topicId}`, {
+    const response = await fetchImpl(getApiUrl(`/api/course/adaptive/learning-gap/${topicId}`), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -818,7 +832,7 @@ export const getInterventionsViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(`/api/course/adaptive/interventions/${topicId}`, {
+    const response = await fetchImpl(getApiUrl(`/api/course/adaptive/interventions/${topicId}`), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -876,7 +890,7 @@ export const getPracticeAttemptsViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(`/api/course/adaptive/practice-attempts/${topicId}`, {
+    const response = await fetchImpl(getApiUrl(`/api/course/adaptive/practice-attempts/${topicId}`), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -918,7 +932,7 @@ export const getDifficultyProgressionViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(`/api/course/adaptive/difficulty/${topicId}`, {
+    const response = await fetchImpl(getApiUrl(`/api/course/adaptive/difficulty/${topicId}`), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -962,7 +976,7 @@ export const getImprovementRecordViaApi = async (
   const fetchImpl = options.fetchImpl ?? fetch
   const sessionId = options.sessionId ?? 'local-session'
   try {
-    const response = await fetchImpl(`/api/course/adaptive/improvement/${topicId}`, {
+    const response = await fetchImpl(getApiUrl(`/api/course/adaptive/improvement/${topicId}`), {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
     })
@@ -979,7 +993,7 @@ export const clearAdaptiveLearningViaApi = async (
   fetchImpl: FetchLike = fetch,
 ): Promise<boolean> => {
   try {
-    const response = await fetchImpl('/api/course/adaptive/clear', {
+    const response = await fetchImpl(getApiUrl('/api/course/adaptive/clear'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

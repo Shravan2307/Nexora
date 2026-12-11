@@ -153,3 +153,31 @@ Use a five-topic `.txt` or `.md` course file containing: Arrays, Linked Lists, S
 - **Do not** terminate the unrelated process occupying port 8787. Use `AI_PROXY_PORT=8788` for the backend and `API_PROXY_TARGET=http://127.0.0.1:8788` for the frontend instead.
 - **Do not** present mock results as live AI results. Mock mode is clearly labeled.
 - All checks above must pass in mock mode without any `GEMINI_API_KEY`.
+
+## 16. Final integration pass (2026-12-11) — automated evidence
+
+The following were verified programmatically (mock mode, no Gemini key configured locally).
+Visual browser interaction was **not** performed in this pass — items in sections 1-15 still
+require a human/browser pass before a public release claim.
+
+| Check | Result |
+|-------|--------|
+| Backend `/api/health` (real HTTP server, mock) | PASS — mode/provider reported correctly |
+| Full journey over HTTP: analyze (5 topics, source lines) ? approve plan ? diagnostic start ? topic-study x5 ? diagnostic submit x5 ? knowledge profile 100% ? recommendations (none gated) | PASS (16/16 scripted checks) |
+| Duplicate diagnostic submission | PASS — totals unchanged (10 ? 10) |
+| Adaptive gap/intervention/difficulty + duplicate-intervention prevention | PASS |
+| Session isolation (second session sees no course) | PASS |
+| Empty course text rejected (HTTP 400, no fabricated plan) | PASS |
+| Persistence across backend restart (same `COURSE_STORE_PATH` file) | PASS — course, approved plan, packages, profile restored |
+| Frontend loads; Vite `/api` proxy reaches backend | PASS (HTTP 200) |
+| Hash routing (#/overview, #/demo, ...) + Back/Forward | Implemented + unit-tested (`tests/appSectionHash.test.ts`); manual browser check still required |
+| In-progress diagnostic/lesson/demo state across section navigation | Preserved (panels stay mounted while hidden); manual browser check still required |
+| Responsive breakpoints 1440 / 768 / 390 / 320 | Static CSS audit only in this pass; narrow-screen hardening added (summary grids stack at =600px, drawer 240px at =380px) |
+
+### Live Gemini status
+
+- No `GEMINI_API_KEY` is configured in this environment (`.env.local` absent), so **no live
+  generation/embedding calls were made** in this pass. All results above are mock-mode.
+- Before claiming live verification: set `AI_PROVIDER=gemini` and a server-only
+  `GEMINI_API_KEY`, then re-run sections 2-8 and confirm lessons are labelled live (not mock)
+  and citations still resolve to the uploaded source lines.

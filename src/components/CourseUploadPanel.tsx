@@ -1,4 +1,4 @@
-import { useRef, type ChangeEvent } from 'react'
+import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import type { ProxyHealthStatus } from '../api/topicStudyClient'
 import {
   formatFileSize,
@@ -45,6 +45,7 @@ export function CourseUploadPanel({
   onClear,
 }: CourseUploadPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const [isDragOver, setIsDragOver] = useState(false)
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -52,6 +53,25 @@ export function CourseUploadPanel({
       onFileSelected(file)
     }
     event.target.value = ''
+  }
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    if (!isReading && !isAnalyzing) setIsDragOver(true)
+  }
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    setIsDragOver(false)
+  }
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    setIsDragOver(false)
+    const file = event.dataTransfer.files?.[0]
+    if (file && !isReading && !isAnalyzing) {
+      onFileSelected(file)
+    }
   }
 
   const handleClear = () => {
@@ -93,24 +113,51 @@ export function CourseUploadPanel({
           </div>
         )}
 
-        <div className="course-upload-controls">
-          <label className="file-input-label" htmlFor="course-file-input">
-            Choose .txt or .md file
-          </label>
-          <input
-            ref={inputRef}
-            id="course-file-input"
-            className="file-input-control"
-            type="file"
-            accept=".txt,.md,text/plain,text/markdown"
-            onChange={handleChange}
-            disabled={isReading || isAnalyzing}
-          />
-          {document && (
-            <button type="button" className="secondary-button" onClick={handleClear} disabled={isAnalyzing}>
-              Clear course session
+        <div
+          className={`dropzone${isDragOver ? ' drag-over' : ''}`}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <h3>Drag and drop your course notes here</h3>
+          <p>Only <code>.txt</code> and <code>.md</code> files are supported (PDF/DOCX are not accepted).</p>
+          <div className="course-upload-controls" style={{ justifyContent: 'center' }}>
+            <label className="file-input-label" htmlFor="course-file-input">
+              Choose .txt or .md file
+            </label>
+            <input
+              ref={inputRef}
+              id="course-file-input"
+              className="file-input-control"
+              type="file"
+              accept=".txt,.md,text/plain,text/markdown"
+              onChange={handleChange}
+              disabled={isReading || isAnalyzing}
+            />
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => inputRef.current?.click()}
+              disabled={isReading || isAnalyzing}
+            >
+              Browse files
             </button>
-          )}
+            {document && (
+              <>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => inputRef.current?.click()}
+                  disabled={isAnalyzing}
+                >
+                  Replace
+                </button>
+                <button type="button" className="secondary-button" onClick={handleClear} disabled={isAnalyzing}>
+                  Remove
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {(isReading || isAnalyzing) && (

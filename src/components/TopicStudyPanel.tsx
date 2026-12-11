@@ -546,6 +546,14 @@ export function TopicStudyPanel({
 
         {cachedPackage && (
           <div className="topic-package-container">
+            <nav className="lesson-nav" aria-label="Lesson sections">
+              {cachedPackage.topicIntroduction && <a href="#lesson-introduction">Introduction</a>}
+              <a href="#lesson-explanation">Explanation</a>
+              {cachedPackage.keyTerminology && cachedPackage.keyTerminology.length > 0 && <a href="#lesson-terminology">Terminology</a>}
+              {cachedPackage.practicalExample && <a href="#lesson-example">Practical example</a>}
+              <a href="#lesson-sources">Source references</a>
+              <a href="#lesson-check">Understanding check</a>
+            </nav>
             <article className="ai-explanation-card">
               <div className="diagnosis-card-heading">
                 <span className="section-index">
@@ -558,17 +566,17 @@ export function TopicStudyPanel({
 
               {cachedPackage.topicIntroduction && (
                 <>
-                  <h3 className="lesson-section-title">Topic Introduction</h3>
+                  <h3 className="lesson-section-title" id="lesson-introduction">Topic Introduction</h3>
                   <p>{cachedPackage.topicIntroduction}</p>
                 </>
               )}
 
-              <h3 className="lesson-section-title">Concept Explanation</h3>
+              <h3 className="lesson-section-title" id="lesson-explanation">Concept Explanation</h3>
               <p>{cachedPackage.explanation}</p>
 
               {cachedPackage.keyTerminology && cachedPackage.keyTerminology.length > 0 && (
                 <>
-                  <h3 className="lesson-section-title">Important Terminology</h3>
+                  <h3 className="lesson-section-title" id="lesson-terminology">Important Terminology</h3>
                   <div className="outline-term-list" aria-label="Important terminology">
                     {cachedPackage.keyTerminology.map((term) => (
                       <span className="outline-term-chip" key={term}>
@@ -581,23 +589,24 @@ export function TopicStudyPanel({
 
               {cachedPackage.practicalExample && (
                 <>
-                  <h3 className="lesson-section-title">Practical Example</h3>
+                  <h3 className="lesson-section-title" id="lesson-example">Practical Example</h3>
                   <p>{cachedPackage.practicalExample}</p>
                 </>
               )}
 
-              <h3 className="lesson-section-title">Source References</h3>
+              <h3 className="lesson-section-title" id="lesson-sources">Source References</h3>
               <div className="citation-list">
                 {cachedPackage.sourceCitations.map((citation) => (
-                  <blockquote className="citation-quote" key={`${citation.lineRange}-${citation.quote}`}>
+                  <details className="citation-quote" key={`${citation.lineRange}-${citation.quote}`}>
+                    <summary>Inspect source {citation.lineRange}</summary>
                     <span>Cited {citation.lineRange}:</span> “{citation.quote}”
-                  </blockquote>
+                  </details>
                 ))}
               </div>
             </article>
 
             {currentQuestion && currentResponse && (
-              <div className="question-card topic-check-card">
+              <div className="question-card topic-check-card" id="lesson-check">
                 <div className="question-meta">
                   <span>
                     UNDERSTANDING CHECK {questionIndex + 1} / {activeQuestions.length}

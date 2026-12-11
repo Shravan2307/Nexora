@@ -1,5 +1,17 @@
 export type View = 'home' | 'diagnostic' | 'submitted' | 'mastery' | 'report' | 'course-diagnostic' | 'knowledge-profile' | 'personalized-path'
 
+export type AppSection =
+  | 'landing'
+  | 'overview'
+  | 'courses'
+  | 'diagnostic'
+  | 'profile'
+  | 'path'
+  | 'lesson'
+  | 'adaptive'
+  | 'demo'
+  | 'report'
+
 export type QuestionPhase = 'diagnostic' | 'mastery'
 
 export interface Option {

@@ -53,10 +53,8 @@ export function CourseDiagnosticPanel({
   const [submitted, setSubmitted] = useState(false)
   const [lastCacheHit, setLastCacheHit] = useState(false)
 
-  if (!currentTopic) return null
-
   const sourceSlice = useMemo(
-    () => extractTopicSourceSlice(document, currentTopic),
+    () => (currentTopic ? extractTopicSourceSlice(document, currentTopic) : null),
     [document, currentTopic],
   )
 
@@ -74,8 +72,6 @@ export function CourseDiagnosticPanel({
   const appliedQuestion = cachedPackage?.questions?.find(
     (q: { difficulty: string; id: string; prompt: string }) => q.difficulty === 'applied',
   )
-
-  if (!foundationalQuestion || !appliedQuestion) return null
 
   const isComplete = Boolean(existingResult?.foundational && existingResult?.applied)
 
@@ -96,7 +92,7 @@ export function CourseDiagnosticPanel({
   }
 
   useEffect(() => {
-    if (!sourceSlice || !sourceSlice.sufficient || !cacheKey || cachedPackage) return
+    if (!currentTopic || !sourceSlice || !sourceSlice.sufficient || !cacheKey || cachedPackage) return
     if (isGenerating) return
 
     const loadPackage = async () => {
@@ -124,6 +120,8 @@ export function CourseDiagnosticPanel({
     }
     void loadPackage()
   }, [currentTopic, sourceSlice, cacheKey, cachedPackage, isGenerating, sessionId, onPackageCached])
+
+  if (!currentTopic || !foundationalQuestion || !appliedQuestion) return null
 
   const updateResponse = (questionId: string, patch: Partial<DiagnosticQuestionResponse>) => {
     setResponses((prev) => {
