@@ -2,14 +2,14 @@ services:
   - type: web
     name: nexora-api
     env: node
-    plan: starter
-    # NOTE: Render persistent disks require a paid (Starter or higher) service.
-    # The free tier uses an ephemeral filesystem; course session data WILL NOT
-    # survive redeploys on the free tier.
-    disk:
-      name: nexora-data
-      mountPath: /var/data
-      sizeGB: 1
+    plan: free
+    # Render Free tier: no persistent disk and an ephemeral filesystem.
+    # DATA_DIR / COURSE_STORE_PATH are intentionally NOT set here: with both
+    # absent the backend runs its in-memory session store, so course analysis
+    # never attempts to create /var/data (which throws EACCES on Free).
+    # Session data is temporary and is lost on restart/redeployment.
+    # Disk-backed persistence requires a paid plan with a persistent disk;
+    # only then set DATA_DIR and COURSE_STORE_PATH in the Render dashboard.
     buildCommand: npm install
     startCommand: NODE_ENV=production node server/aiProxy.mjs
     healthCheckPath: /api/health
@@ -18,10 +18,6 @@ services:
         value: production
       - key: PORT
         value: 10000
-      - key: DATA_DIR
-        value: /var/data
-      - key: COURSE_STORE_PATH
-        value: /var/data/courseStore.json
       - key: AI_PROVIDER
         value: mock
       - key: AI_SESSION_LIMIT

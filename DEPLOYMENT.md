@@ -9,20 +9,18 @@ This guide covers deploying Nexora to Render (backend) and Vercel (frontend).
 │   Vercel    │ ───────────────────> │   Render     │
 │  Frontend   │   VITE_API_BASE_URL  │   Backend    │
 │  (React)    │      /api/*          │  (Node.js)   │
-└─────────────┘                      └──────┬────────┘
-                                           │
-                              ┌────────────▼────────────┐
-                              │   /var/data (disk)      │
-                              │  courseStore.json       │
-                              │  (file-backed JSON)     │
-                              └─────────────────────────┘
+└─────────────┘                      └──────────────┘
+                                              │
+                              Free tier: in-memory session store
+                              (temporary — lost on restart/redeploy)
+                              Paid tier only: /var/data/courseStore.json
 ```
 
 ## Step 1: Deploy backend to Render
 
 ### Prerequisites
 - GitHub account with the Nexora repository connected to Render
-- Render account (Starter plan or higher for persistent disk)
+- Render account (Free plan is supported; see the storage note below)
 
 ### Steps
 
@@ -33,16 +31,12 @@ This guide covers deploying Nexora to Render (backend) and Vercel (frontend).
    - **Build command:** `npm install`
    - **Start command:** `NODE_ENV=production node server/aiProxy.mjs`
    - **Health check path:** `/api/health`
-   - **Plan:** Starter (required for persistent disk)
-4. Add a persistent disk:
-   - **Disk name:** `nexora-data`
-   - **Mount path:** `/var/data`
-   - **Size:** 1 GB
+   - **Plan:** Free
+4. Do **not** add a persistent disk on the Free plan (Free services have no
+   disk; the backend runs its in-memory session store instead — see below).
 5. Add environment variables (see table below):
    - `NODE_ENV=production`
    - `PORT=10000`
-   - `DATA_DIR=/var/data`
-   - `COURSE_STORE_PATH=/var/data/courseStore.json`
    - `AI_PROVIDER=mock`
    - `AI_SESSION_LIMIT=10`
    - `AI_GLOBAL_LIMIT=30`
@@ -53,9 +47,30 @@ This guide covers deploying Nexora to Render (backend) and Vercel (frontend).
 6. Click **"Create Web Service"**
 7. Note the Render URL (e.g. `https://nexora-api.onrender.com`)
 
-### Important: Persistent disk
+### Important: Render Free storage is temporary
 
-Render's free tier uses an ephemeral filesystem. Any data written to `/var/data` will be lost on redeploy. For durable course session storage, you must use a **paid Render service** with a persistent disk mounted at `/var/data`.
+Render's Free tier has **no persistent disk** and an ephemeral filesystem.
+With `DATA_DIR` and `COURSE_STORE_PATH` unset (the default in `render.yaml`),
+the backend keeps course/session state in an **in-memory store**:
+
+- Uploads, analyzed courses, approved plans, diagnostics, lessons, and
+  progress work normally while the instance is running (including across
+  browser refreshes — state is keyed by the browser session ID).
+- **All course/session data is lost on every restart, redeployment, or
+  Free-tier spin-down.** Students must re-upload their course afterwards.
+- Because no disk path is configured, course analysis never attempts to
+  create `/var/data` (doing so on Free throws
+  `EACCES: permission denied, mkdir '/var/data'`).
+
+If you previously deployed with `/var/data` variables set, **delete
+`DATA_DIR` and `COURSE_STORE_PATH` from the Render dashboard Environment
+settings** (and remove any disk) — editing `render.yaml` alone does not
+unset variables already saved in the dashboard, and leaving them keeps the
+`EACCES` crash.
+
+For durable storage, upgrade to a **paid Render service** with a persistent
+disk mounted at `/var/data`, then set `DATA_DIR=/var/data` and
+`COURSE_STORE_PATH=/var/data/courseStore.json` in the dashboard.
 
 ## Step 2: Deploy frontend to Vercel
 
@@ -100,7 +115,8 @@ Redeploy the backend after changing `ALLOWED_ORIGINS`.
 2. The health indicator should show **Mock backend (no live AI)**
 3. Upload a `.txt` or `.md` course file
 4. Complete the upload → analyze → approve plan → diagnostic flow
-5. Verify data persists after refreshing the browser
+5. Verify data persists after refreshing the browser (same running instance;
+   on Render Free it will **not** survive a restart/redeploy — see above)
 
 ## Environment variable reference
 
@@ -110,8 +126,8 @@ Redeploy the backend after changing `ALLOWED_ORIGINS`.
 |----------|----------|---------|-------------|
 | `NODE_ENV` | Yes | — | Set to `production` |
 | `PORT` | Yes | `10000` | Render-provided port |
-| `DATA_DIR` | Yes | `server/data` | Persistent storage mount path |
-| `COURSE_STORE_PATH` | No | `/var/data/courseStore.json` | Session store file path |
+| `DATA_DIR` | No | (unset) | Paid plans only: persistent storage mount path (e.g. `/var/data`). Leave unset on Render Free. |
+| `COURSE_STORE_PATH` | No | (empty = in-memory) | Paid plans only: session store file path (e.g. `/var/data/courseStore.json`). Leave unset on Render Free. |
 | `AI_PROVIDER` | No | `mock` | `mock` or `gemini` |
 | `AI_SESSION_LIMIT` | No | `10` | Max requests per session |
 | `AI_GLOBAL_LIMIT` | No | `30` | Max global requests |
@@ -132,7 +148,8 @@ Redeploy the backend after changing `ALLOWED_ORIGINS`.
 |---------|-------------|-----|
 | Frontend shows "Backend unavailable" | `VITE_API_BASE_URL` not set or wrong | Set in Vercel dashboard, redeploy frontend |
 | CORS error in browser console | `ALLOWED_ORIGINS` missing frontend URL | Add Vercel URL to Render `ALLOWED_ORIGINS`, redeploy backend |
-| Data lost after redeploy | Using Render free tier (ephemeral disk) | Upgrade to paid plan with persistent disk at `/var/data` |
+| Data lost after restart/redeploy | Render Free uses an in-memory, temporary store | Expected on Free; upgrade to a paid plan with persistent disk at `/var/data` for durable storage |
+| `EACCES: permission denied, mkdir '/var/data'` in backend logs | `DATA_DIR`/`COURSE_STORE_PATH` still set in the Render dashboard on a Free service (no disk to write to) | Delete both variables (and any disk) in the dashboard on Free, or upgrade to paid + persistent disk |
 | Health check fails | Backend not starting | Check Render logs; ensure `NODE_ENV=production` and `PORT` are set |
 | Live Gemini returns 503 | `GEMINI_API_KEY` not set | Set in Render dashboard, or use `AI_PROVIDER=mock` |
 
@@ -140,5 +157,5 @@ Redeploy the backend after changing `ALLOWED_ORIGINS`.
 
 - Authentication is not implemented.
 - `GEMINI_API_KEY` must never be added to `VITE_` variables or the frontend.
-- All data is stored in a file-backed JSON store under `DATA_DIR`.
+- Data is stored in a file-backed JSON store only when `COURSE_STORE_PATH` is configured (paid Render disk); on Render Free it is kept in memory and lost on restart/redeployment.
 - Session isolation is by `x-session-id` header only.
