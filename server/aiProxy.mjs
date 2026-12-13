@@ -7,6 +7,7 @@ import {
   isValidLineRange,
 } from '../shared/citationValidation.mjs'
 import { validateTopicQuestions } from '../shared/topicQuestionValidation.mjs'
+import { MAX_STUDY_PLAN_TOPICS } from '../shared/topicLimits.mjs'
 import {
   analyzeCourseTextDeterministic,
   callGeminiCourseAnalysis,
@@ -96,6 +97,15 @@ export const loadServerEnvFile = (cwd = process.cwd(), fileName = '.env.local') 
 }
 
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0
+
+// Gemini reports an invalid API key as HTTP 400 with reason API_KEY_INVALID
+// (not 401/403), so auth failures must be detected from the error body too.
+const isInvalidApiKeyErrorBody = (text) => /API_KEY_INVALID|API key not valid/i.test(typeof text === 'string' ? text : '')
+
+const readErrorBodyText = async (response) => {
+  if (!response || typeof response.text !== 'function') return ''
+  return response.text().catch(() => '')
+}
 
 const isSafeTopicId = (value) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,127}$/.test(String(value || '').trim())
 
@@ -591,6 +601,14 @@ export const callGeminiTopicStudy = async (requestData, config) => {
         message: 'Live AI provider rate limit reached. Try again shortly or switch to mock mode.',
       }
     }
+    if (response.status === 400 && isInvalidApiKeyErrorBody(await readErrorBodyText(response))) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: 'PROVIDER_AUTH_ERROR',
+        message: 'Live AI provider authentication failed. Check server API key configuration.',
+      }
+    }
     if (!response.ok) {
       return {
         ok: false,
@@ -1043,8 +1061,11 @@ export const createProxyHandler = (customConfig = {}) => {
         sendJson(400, { error: 'EMPTY_PLAN', message: 'Cannot approve an empty study plan.' })
         return
       }
-      if (candidatePlan.topics.length > 15) {
-        sendJson(400, { error: 'TOO_MANY_TOPICS', message: 'A study plan may contain at most 15 topics.' })
+      if (candidatePlan.topics.length > MAX_STUDY_PLAN_TOPICS) {
+        sendJson(400, {
+          error: 'TOO_MANY_TOPICS',
+          message: `A study plan may contain at most ${MAX_STUDY_PLAN_TOPICS} topics (received ${candidatePlan.topics.length}). Remove or merge topics in the outline editor before saving — no topics were discarded.`,
+        })
         return
       }
       const topicIds = new Set()

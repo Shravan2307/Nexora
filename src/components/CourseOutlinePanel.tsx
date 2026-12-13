@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import type { CourseExtractionMode, CourseStudyPlan, CourseTopic } from '../domain/courseAnalysis'
+import { MAX_STUDY_PLAN_TOPICS, type CourseExtractionMode, type CourseStudyPlan, type CourseTopic } from '../domain/courseAnalysis'
 
 type CourseOutlinePanelProps = {
   plan: CourseStudyPlan
@@ -56,6 +56,8 @@ export function CourseOutlinePanel({
   }
 
   const isLiveOutline = plan.mode === 'live'
+  const exceedsTopicLimit = plan.topics.length > MAX_STUDY_PLAN_TOPICS
+  const atTopicLimit = plan.topics.length >= MAX_STUDY_PLAN_TOPICS
 
   return (
     <section className="course-outline-section" aria-labelledby="course-outline-title">
@@ -85,6 +87,17 @@ export function CourseOutlinePanel({
             ))}
           </ul>
         </div>
+
+        {exceedsTopicLimit && (
+          <div className="upload-error" role="alert" id="outline-topic-limit-warning">
+            <strong>Too many topics to save</strong>
+            <p>
+              This outline has {plan.topics.length} topics; a study plan may contain at most {MAX_STUDY_PLAN_TOPICS}.
+              Remove or merge topics below before approving. Edits are kept locally and save automatically
+              once the count is within the limit — no topics have been discarded.
+            </p>
+          </div>
+        )}
 
         {saveError && (
           <div className="upload-error" role="alert">
@@ -219,9 +232,14 @@ export function CourseOutlinePanel({
               value={newTopicTitle}
               onChange={(event) => setNewTopicTitle(event.target.value)}
             />
-            <button type="submit" className="secondary-button compact-btn" disabled={!newTopicTitle.trim() || isSaving}>
+            <button type="submit" className="secondary-button compact-btn" disabled={!newTopicTitle.trim() || isSaving || atTopicLimit}>
               Add topic
             </button>
+            {atTopicLimit && (
+              <span role="status" style={{ fontSize: 13, color: 'var(--muted)' }}>
+                Topic limit ({MAX_STUDY_PLAN_TOPICS}) reached — remove a topic before adding another.
+              </span>
+            )}
           </form>
         )}
 
@@ -246,7 +264,8 @@ export function CourseOutlinePanel({
               <button
                 type="button"
                 className="primary-button"
-                disabled={plan.topics.length === 0 || isSaving}
+                disabled={plan.topics.length === 0 || exceedsTopicLimit || isSaving}
+                aria-describedby={exceedsTopicLimit ? 'outline-topic-limit-warning' : undefined}
                 onClick={onApprovePlan}
               >
                 {isSaving ? 'Saving plan…' : 'Approve learning path'} <span>→</span>

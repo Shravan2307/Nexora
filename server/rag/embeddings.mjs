@@ -6,6 +6,15 @@ export const DEFAULT_MAX_EMBED_RESPONSE_BYTES = 8 * 1024 * 1024
 
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0
 
+// Gemini reports an invalid API key as HTTP 400 with reason API_KEY_INVALID
+// (not 401/403), so auth failures must be detected from the error body too.
+const isInvalidApiKeyErrorBody = (text) => /API_KEY_INVALID|API key not valid/i.test(typeof text === 'string' ? text : '')
+
+const readErrorBodyText = async (response) => {
+  if (!response || typeof response.text !== 'function') return ''
+  return response.text().catch(() => '')
+}
+
 export const validateEmbeddingVector = (values, expectedDimensions = 0) => {
   if (!Array.isArray(values) || values.length === 0) {
     return { ok: false, message: 'Embedding vector is missing or empty.' }
@@ -112,6 +121,15 @@ const executeEmbedFetch = async (endpoint, bodyPayload, config) => {
         statusCode: 429,
         error: 'EMBEDDING_RATE_LIMITED',
         message: 'Gemini embedding rate limit reached.',
+        requestCount: 1,
+      }
+    }
+    if (response.status === 400 && isInvalidApiKeyErrorBody(await readErrorBodyText(response))) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: 'EMBEDDING_AUTH_ERROR',
+        message: 'Gemini embedding authentication failed. Check server API key configuration.',
         requestCount: 1,
       }
     }

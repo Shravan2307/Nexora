@@ -3,6 +3,9 @@ import {
   isValidLineRange,
   normalizeCitationText,
 } from '../shared/citationValidation.mjs'
+import { MAX_STUDY_PLAN_TOPICS } from '../shared/topicLimits.mjs'
+
+export { MAX_STUDY_PLAN_TOPICS }
 
 const STOPWORDS = new Set([
   'about', 'above', 'after', 'again', 'against', 'almost', 'alone', 'along', 'already', 'also',
@@ -25,6 +28,59 @@ const COLON_HEADER_RE = /^([A-Z][A-Za-z0-9 &/+()-]{2,55}):\s*$/
 
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0
 const isFenceLine = (line) => /^(?:```|~~~)/.test(line.trim())
+
+// Gemini reports an invalid API key as HTTP 400 with reason API_KEY_INVALID
+// (not 401/403), so auth failures must be detected from the error body too.
+const isInvalidApiKeyErrorBody = (text) => /API_KEY_INVALID|API key not valid/i.test(typeof text === 'string' ? text : '')
+
+const readErrorBodyText = async (response) => {
+  if (!response || typeof response.text !== 'function') return ''
+  return response.text().catch(() => '')
+}
+
+// Headings that label in-topic material (worked examples, check questions,
+// key-point lists, ...) rather than introducing a new study topic. Treating
+// them as topics inflated a five-topic course to 20+ "topics".
+const NON_TOPIC_LABELS = new Set([
+  'example', 'examples', 'worked example', 'worked examples',
+  'check your understanding', 'check for understanding', 'understanding check',
+  'questions', 'practice questions', 'review questions', 'discussion questions',
+  'key points', 'key point', 'summary', 'recap',
+  'note', 'notes', 'definition', 'definitions',
+  'exercise', 'exercises', 'practice', 'try it', 'activity',
+  'solution', 'solutions', 'answer', 'answers', 'step', 'steps',
+])
+
+const normalizeHeadingTitle = (title) => title
+  .trim()
+  .toLowerCase()
+  .replace(/\s+/g, ' ')
+  .replace(/[:.\-–—]+$/, '')
+  .trim()
+
+const isNonTopicHeadingTitle = (title) => {
+  const normalized = normalizeHeadingTitle(title)
+  if (!normalized || NON_TOPIC_LABELS.has(normalized)) return true
+  // Prefixed variants such as "Example: pushing onto a stack" or
+  // "Check your understanding: question 2" label a section's contents.
+  return /^(example|worked example|check your understanding|check for understanding|understanding check|practice questions?|review questions?|key points?|exercise|exercises)\s*[:\-–—]/.test(normalized)
+}
+
+// Numbered lines are headings only when they look like short noun-phrase
+// titles. Numbered questions ("1. What happens when...?"), interrogative
+// list items, and long explanatory list items are body text, not topics.
+const QUESTION_WORD_RE = /^(what|why|how|when|where|which|who|whom|whose|is|are|does|do|did|can|could|would|should|will)\b/i
+
+const isLikelyNumberedHeading = (numberPart, title, rawLine) => {
+  const trimmedTitle = title.trim()
+  if (!trimmedTitle) return false
+  if (rawLine.trim().endsWith('?') || trimmedTitle.endsWith('?')) return false
+  if (trimmedTitle.endsWith(',') || trimmedTitle.endsWith(';')) return false
+  if (QUESTION_WORD_RE.test(trimmedTitle)) return false
+  const isDecimal = numberPart.includes('.')
+  if (!isDecimal && trimmedTitle.split(/\s+/).filter(Boolean).length > 8) return false
+  return true
+}
 
 const truncateText = (text, maxLength = 150) => {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -136,10 +192,17 @@ export const analyzeCourseTextDeterministic = ({ fileName, text, analyzedAt = ne
       && lines.slice(hits[0].lineIndex + 1, hits[firstH2Index].lineIndex).filter((l) => l.trim().length > 0).length <= 2
 
     const mainTopicLevel = skipLoneDocH1 ? 2 : hasH2 ? 2 : 1
+    // Example / check-your-understanding headings (at any level) are part of
+    // the current topic's body, not separate topics. Filtering them out here
+    // also merges their lines into the surrounding topic's source span.
+    const keptHits = hits.filter((hit, idx) => {
+      if (skipLoneDocH1 && idx === 0) return false
+      return !isNonTopicHeadingTitle(hit.title)
+    })
+    if (keptHits.length === 0) return null
     const sections = []
-    hits.forEach((hit, idx) => {
-      if (skipLoneDocH1 && idx === 0) return
-      const nextHitLine = idx + 1 < hits.length ? hits[idx + 1].lineIndex : lines.length
+    keptHits.forEach((hit, idx) => {
+      const nextHitLine = idx + 1 < keptHits.length ? keptHits[idx + 1].lineIndex : lines.length
       const slice = lines.slice(hit.lineIndex + 1, nextHitLine)
       if (hit.level <= mainTopicLevel || sections.length === 0) {
         sections.push({
@@ -166,23 +229,36 @@ export const analyzeCourseTextDeterministic = ({ fileName, text, analyzedAt = ne
       if (!trimmed) continue
       const nextLine = lines[i + 1]
       if (nextLine && /^={3,}\s*$/.test(nextLine.trim()) && trimmed.length <= 80) {
-        hits.push({ lineIndex: i, title: trimmed, bodyStart: i + 2 })
+        if (!isNonTopicHeadingTitle(trimmed)) {
+          hits.push({ lineIndex: i, title: trimmed, bodyStart: i + 2, kind: 'setext' })
+        }
         i += 1
       } else if (LABELED_SECTION_RE.test(trimmed)) {
-        hits.push({ lineIndex: i, title: trimmed.replace(/\s+/g, ' '), bodyStart: i + 1 })
+        hits.push({ lineIndex: i, title: trimmed.replace(/\s+/g, ' '), bodyStart: i + 1, kind: 'labeled' })
       } else {
         const numbered = trimmed.match(NUMBERED_SECTION_RE)
         if (numbered && !trimmed.endsWith('.')) {
-          hits.push({ lineIndex: i, title: numbered[2].trim(), bodyStart: i + 1 })
+          if (isLikelyNumberedHeading(numbered[1], numbered[2], trimmed)) {
+            hits.push({ lineIndex: i, title: numbered[2].trim(), bodyStart: i + 1, kind: 'numbered' })
+          }
         } else {
           const colon = trimmed.match(COLON_HEADER_RE)
-          if (colon) hits.push({ lineIndex: i, title: colon[1].trim(), bodyStart: i + 1 })
+          if (colon && !isNonTopicHeadingTitle(colon[1])) {
+            hits.push({ lineIndex: i, title: colon[1].trim(), bodyStart: i + 1, kind: 'colon' })
+          }
         }
       }
     }
     if (hits.length === 0) return null
-    return hits.map((hit, idx) => {
-      const nextLine = idx + 1 < hits.length ? hits[idx + 1].lineIndex : lines.length
+    // When the course uses explicit "Topic/Chapter/Module N:" headings, those
+    // define the topic structure; numbered lists, colon labels, and questions
+    // inside them are body content, not additional topics.
+    const labeledHits = hits.filter((hit) => hit.kind === 'labeled')
+    const effectiveHits = labeledHits.length >= 2
+      ? hits.filter((hit) => hit.kind === 'labeled' || hit.kind === 'setext')
+      : hits
+    return effectiveHits.map((hit, idx) => {
+      const nextLine = idx + 1 < effectiveHits.length ? effectiveHits[idx + 1].lineIndex : lines.length
       return {
         title: hit.title,
         subtopics: [],
@@ -258,6 +334,9 @@ export const analyzeCourseTextDeterministic = ({ fileName, text, analyzedAt = ne
   if (extractionMode === 'paragraph_blocks') {
     limitations.push('No clear headings or numbered sections were detected, so topics were segmented by paragraph breaks.')
   }
+  if (topics.length > MAX_STUDY_PLAN_TOPICS) {
+    limitations.push(`Found ${topics.length} candidate topics, which exceeds the supported maximum of ${MAX_STUDY_PLAN_TOPICS} topics per study plan. Remove or merge topics in the outline editor before approving — nothing has been discarded.`)
+  }
 
   return {
     fileName,
@@ -318,9 +397,18 @@ export const validateGeminiCourseAnalysis = (raw, text, fileName, model) => {
   const lines = text.split('\n')
   const lineCount = lines.length
   const courseBounds = { startLine: 1, endLine: lineCount }
+  // Never silently truncate: more topics than the supported maximum is a
+  // loud validation failure so the learner can narrow the course instead
+  // of losing topics without knowing.
+  if (raw.topics.length > MAX_STUDY_PLAN_TOPICS) {
+    return {
+      ok: false,
+      message: `AI course analysis returned ${raw.topics.length} topics, exceeding the supported maximum of ${MAX_STUDY_PLAN_TOPICS} topics per study plan. Narrow the course or split it into smaller files and try again.`,
+    }
+  }
   const sanitized = []
 
-  for (let i = 0; i < Math.min(raw.topics.length, 15); i += 1) {
+  for (let i = 0; i < raw.topics.length; i += 1) {
     const item = raw.topics[i]
     if (!item || typeof item !== 'object' || !isNonEmptyString(item.title) || !isNonEmptyString(item.excerpt)) {
       return { ok: false, message: 'AI course analysis returned a topic without a title or verbatim excerpt.' }
@@ -485,6 +573,14 @@ export const callGeminiCourseAnalysis = async ({ fileName, text }, config) => {
         statusCode: 429,
         error: 'PROVIDER_RATE_LIMITED',
         message: 'Live AI provider rate limit reached. Wait a moment and retry.',
+      }
+    }
+    if (response.status === 400 && isInvalidApiKeyErrorBody(await readErrorBodyText(response))) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: 'PROVIDER_AUTH_ERROR',
+        message: 'Live AI provider authentication failed. Check server API key configuration.',
       }
     }
     if (!response.ok) {

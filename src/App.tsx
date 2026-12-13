@@ -34,6 +34,7 @@ import { AdaptiveLearningPanel } from './components/AdaptiveLearningPanel'
 import { catalog, getMasteryQuestionsForConcept, getQuestionsForConcept } from './content/catalog'
 import { buildAttemptRecord, isAttemptComplete, isResponseComplete } from './domain/assessment'
 import {
+  MAX_STUDY_PLAN_TOPICS,
   addPlanTopic,
   approveCoursePlan,
   movePlanTopic,
@@ -48,6 +49,7 @@ import {
   type UploadedCourseDocument,
 } from './domain/courseUpload'
 import type { TopicStudyPackage } from './domain/topicStudy'
+import { buildTopicCacheKey, extractTopicSourceSlice } from './domain/topicStudy'
 import { diagnoseResponses } from './domain/diagnosis'
 import { buildMasteryResult, canStartMasteryCheck, recordMasteryResult } from './domain/mastery'
 import { buildConceptGraph } from './domain/prerequisiteGraph'
@@ -358,6 +360,17 @@ export default function App() {
 
   const updateAndPersistPlan = async (nextPlan: CourseStudyPlan | null, clearCachedTopics = false) => {
     if (!nextPlan) return
+    if (nextPlan.topics.length > MAX_STUDY_PLAN_TOPICS) {
+      // Keep edits locally instead of sending a doomed save: the backend
+      // rejects plans over the limit, which would trap the learner (every
+      // edit failing until the count drops). Once edits bring the count
+      // within the limit, the next persist call saves the whole plan.
+      setCoursePlan(nextPlan)
+      setPlanSaveError(
+        `This outline has ${nextPlan.topics.length} topics; a study plan may contain at most ${MAX_STUDY_PLAN_TOPICS}. Remove or merge topics below — changes will save automatically once the count is within the limit.`,
+      )
+      return
+    }
     setIsSavingPlan(true)
     setPlanSaveError(null)
     const saved = await saveCoursePlanViaApi(nextPlan, { sessionId: studySessionId })
@@ -407,6 +420,7 @@ export default function App() {
       setDiagnosticStage('question')
       setDiagnosticCurrentTopicIndex(0)
       setDiagnosticResults({})
+      setDiagnosticRunNonce((n) => n + 1)
       setSection('diagnostic')
     } else {
       setDiagnosticError(result.message)
@@ -417,34 +431,73 @@ export default function App() {
     topicId: string,
     foundational: { questionId: string; selectedOptionId: string; selectedReasoningId: string },
     applied: { questionId: string; selectedOptionId: string; selectedReasoningId: string },
-  ) => {
+  ): Promise<boolean> => {
+    // Duplicate-submission guard (the panel guards its button too): a second
+    // in-flight submit for the diagnostic is ignored, never double-counted.
+    if (diagnosticSubmitInFlightRef.current) return false
+    diagnosticSubmitInFlightRef.current = true
     setDiagnosticIsLoading(true)
     setDiagnosticError(null)
-    const result = await submitDiagnosticViaApi(
-      { topicId, foundational, applied },
-      { sessionId: studySessionId },
-    )
-    setDiagnosticIsLoading(false)
-    if (result.ok) {
-      setDiagnosticResults((prev) => ({
-        ...prev,
-        [topicId]: result.diagnosticResult,
-      }))
-      setKnowledgeProfile(result.knowledgeProfile)
-      const topics = coursePlan?.topics || []
-      const nextIndex = diagnosticCurrentTopicIndex + 1
-      if (nextIndex >= topics.length) {
-        setDiagnosticStage('results')
-        setSection('profile')
-        const pathResult = await fetchRecommendationsViaApi(studySessionId)
-        if (pathResult.ok) {
-          setPersonalizedPath(pathResult.path)
+    try {
+      const result = await submitDiagnosticViaApi(
+        { topicId, foundational, applied },
+        { sessionId: studySessionId },
+      )
+      if (result.ok) {
+        setDiagnosticResults((prev) => ({
+          ...prev,
+          [topicId]: result.diagnosticResult,
+        }))
+        setKnowledgeProfile(result.knowledgeProfile)
+        const topics = coursePlan?.topics || []
+        const nextIndex = diagnosticCurrentTopicIndex + 1
+        if (nextIndex >= topics.length) {
+          setDiagnosticStage('results')
+          setSection('profile')
+          const pathResult = await fetchRecommendationsViaApi(studySessionId)
+          if (pathResult.ok) {
+            setPersonalizedPath(pathResult.path)
+          }
+        } else {
+          setDiagnosticCurrentTopicIndex(nextIndex)
         }
-      } else {
-        setDiagnosticCurrentTopicIndex(nextIndex)
+        return true
       }
-    } else {
       setDiagnosticError(result.message)
+      if (result.code === 'QUESTION_NOT_FOUND') {
+        // Server-side cached questions are gone (e.g. backend restart on the
+        // in-memory Free tier). Drop the frontend cached package for this
+        // topic so the panel regenerates and re-saves it server-side; the
+        // student's selected answers stay in the panel for re-submission.
+        const topic = coursePlan?.topics.find((item) => item.id === topicId)
+        if (topic && uploadedCourse) {
+          const slice = extractTopicSourceSlice(uploadedCourse, topic)
+          if (slice) {
+            const staleKey = buildTopicCacheKey(uploadedCourse.fileName, topic, slice)
+            setTopicStudyCache((prev) => {
+              const next = { ...prev }
+              delete next[staleKey]
+              return next
+            })
+          }
+        }
+      }
+      return false
+    } finally {
+      diagnosticSubmitInFlightRef.current = false
+      setDiagnosticIsLoading(false)
+    }
+  }
+
+  const diagnosticSubmitInFlightRef = useRef(false)
+  const [diagnosticRunNonce, setDiagnosticRunNonce] = useState(0)
+
+  const advanceDiagnosticTopic = () => {
+    const topics = coursePlan?.topics || []
+    if (diagnosticCurrentTopicIndex < topics.length - 1) {
+      setDiagnosticCurrentTopicIndex(diagnosticCurrentTopicIndex + 1)
+    } else {
+      viewKnowledgeProfile()
     }
   }
 
@@ -454,6 +507,7 @@ export default function App() {
     setDiagnosticStage('question')
     setSection('diagnostic')
     setDiagnosticCurrentTopicIndex(0)
+    setDiagnosticRunNonce((n) => n + 1)
     setDiagnosticResults({})
     setKnowledgeProfile(null)
     setPersonalizedPath(null)
@@ -874,6 +928,7 @@ export default function App() {
       {view === 'home' && uploadedCourse && coursePlan?.approved && diagnosticStage === 'question' && (
         <div hidden={section !== 'diagnostic'}>
           <CourseDiagnosticPanel
+            key={`diagnostic-run-${diagnosticRunNonce}`}
             plan={coursePlan}
             document={uploadedCourse}
             sessionId={studySessionId}
@@ -884,8 +939,9 @@ export default function App() {
               setTopicStudyCache((prev) => ({ ...prev, [key]: pkg }))
             }
             onSubmit={(topicId, foundational, applied) =>
-              void submitCourseDiagnosticAnswer(topicId, foundational, applied)
+              submitCourseDiagnosticAnswer(topicId, foundational, applied)
             }
+            onContinue={advanceDiagnosticTopic}
             isLoading={diagnosticIsLoading}
             error={diagnosticError}
           />

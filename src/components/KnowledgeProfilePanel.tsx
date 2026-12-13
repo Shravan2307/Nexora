@@ -54,6 +54,8 @@ export function KnowledgeProfilePanel({
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
     .filter((item) => item.status.variant === 'needs-work' || item.status.variant === 'partial')
 
+  const allAssessed = totalCount > 0 && assessedCount >= totalCount
+
   return (
     <section className="knowledge-profile-section" aria-labelledby="knowledge-profile-title">
       <div className="panel knowledge-profile-panel">
@@ -69,6 +71,20 @@ export function KnowledgeProfilePanel({
             {assessedCount} of {totalCount} topics assessed · {completionPct}% complete
           </span>
         </div>
+
+        {allAssessed && (
+          <div className="diagnostic-complete-card" role="status">
+            <div className="complete-badge">✓ Diagnostic complete</div>
+            <p>
+              All {totalCount} topics assessed. Foundational understanding:{' '}
+              {profile?.overallFoundationalCorrect} of {profile?.overallFoundationalTotal} · Applied
+              understanding: {profile?.overallAppliedCorrect} of {profile?.overallAppliedTotal} ·
+              Correct answers: {profile?.totalCorrectAnswers} · Correct reasoning:{' '}
+              {profile?.totalCorrectReasoning}. Your personalized learning path below is generated
+              from these results.
+            </p>
+          </div>
+        )}
 
         <div className="knowledge-profile-summary">
           <div className="summary-card">
@@ -139,6 +155,14 @@ export function KnowledgeProfilePanel({
                     <div className="topic-weak-concepts">
                       <span className="weak-label">Weak concepts:</span>
                       {topicProfile.weakConcepts.map((c) => (
+                        <span key={c} className="weak-chip">{c}</span>
+                      ))}
+                    </div>
+                  )}
+                  {topicProfile?.repeatedMisconceptions && topicProfile.repeatedMisconceptions.length > 0 && (
+                    <div className="topic-weak-concepts">
+                      <span className="weak-label">Repeated misconceptions:</span>
+                      {topicProfile.repeatedMisconceptions.map((c) => (
                         <span key={c} className="weak-chip">{c}</span>
                       ))}
                     </div>

@@ -1,5 +1,12 @@
 import type { UploadedCourseDocument } from './courseUpload'
 
+/**
+ * Maximum topics per study plan. Mirrors `shared/topicLimits.mjs`
+ * (MAX_STUDY_PLAN_TOPICS) used by the backend analyzer, Gemini validator,
+ * and save/approve API; a regression test asserts the values stay equal.
+ */
+export const MAX_STUDY_PLAN_TOPICS = 15
+
 export type CourseExtractionMode = 'markdown_headings' | 'numbered_sections' | 'paragraph_blocks' | 'ai_gemini'
 
 export interface TopicSourceSpan {
@@ -93,6 +100,45 @@ const slugify = (value: string, fallbackIndex: number): string => {
 
 const isFenceLine = (line: string): boolean => /^(?:```|~~~)/.test(line.trim())
 
+// Headings that label in-topic material (worked examples, check questions,
+// key-point lists, ...) rather than introducing a new study topic. Mirrors
+// the server deterministic analyzer in server/courseAnalysisServer.mjs.
+const NON_TOPIC_LABELS = new Set([
+  'example', 'examples', 'worked example', 'worked examples',
+  'check your understanding', 'check for understanding', 'understanding check',
+  'questions', 'practice questions', 'review questions', 'discussion questions',
+  'key points', 'key point', 'summary', 'recap',
+  'note', 'notes', 'definition', 'definitions',
+  'exercise', 'exercises', 'practice', 'try it', 'activity',
+  'solution', 'solutions', 'answer', 'answers', 'step', 'steps',
+])
+
+const normalizeHeadingTitle = (title: string): string => title
+  .trim()
+  .toLowerCase()
+  .replace(/\s+/g, ' ')
+  .replace(/[:.\-–—]+$/, '')
+  .trim()
+
+const isNonTopicHeadingTitle = (title: string): boolean => {
+  const normalized = normalizeHeadingTitle(title)
+  if (!normalized || NON_TOPIC_LABELS.has(normalized)) return true
+  return /^(example|worked example|check your understanding|check for understanding|understanding check|practice questions?|review questions?|key points?|exercise|exercises)\s*[:\-–—]/.test(normalized)
+}
+
+const QUESTION_WORD_RE = /^(what|why|how|when|where|which|who|whom|whose|is|are|does|do|did|can|could|would|should|will)\b/i
+
+const isLikelyNumberedHeading = (numberPart: string, title: string, rawLine: string): boolean => {
+  const trimmedTitle = title.trim()
+  if (!trimmedTitle) return false
+  if (rawLine.trim().endsWith('?') || trimmedTitle.endsWith('?')) return false
+  if (trimmedTitle.endsWith(',') || trimmedTitle.endsWith(';')) return false
+  if (QUESTION_WORD_RE.test(trimmedTitle)) return false
+  const isDecimal = numberPart.includes('.')
+  if (!isDecimal && trimmedTitle.split(/\s+/).filter(Boolean).length > 8) return false
+  return true
+}
+
 const extractMarkdownSections = (lines: string[]): RawSection[] | null => {
   interface HeadingHit {
     lineIndex: number
@@ -136,12 +182,17 @@ const extractMarkdownSections = (lines: string[]): RawSection[] | null => {
       .filter((line) => line.trim().length > 0).length <= 2
 
   const mainTopicLevel = skipLoneDocH1 ? 2 : hasH2 ? 2 : 1
+  // Example / check-your-understanding headings (at any level) are part of
+  // the current topic's body, not separate topics.
+  const keptHits = hits.filter((hit, idx) => {
+    if (skipLoneDocH1 && idx === 0) return false
+    return !isNonTopicHeadingTitle(hit.title)
+  })
+  if (keptHits.length === 0) return null
   const sections: RawSection[] = []
 
-  hits.forEach((hit, idx) => {
-    if (skipLoneDocH1 && idx === 0) return
-
-    const nextHitLine = idx + 1 < hits.length ? hits[idx + 1].lineIndex : lines.length
+  keptHits.forEach((hit, idx) => {
+    const nextHitLine = idx + 1 < keptHits.length ? keptHits[idx + 1].lineIndex : lines.length
     const slice = lines.slice(hit.lineIndex + 1, nextHitLine)
 
     if (hit.level <= mainTopicLevel || sections.length === 0) {
@@ -163,34 +214,35 @@ const extractMarkdownSections = (lines: string[]): RawSection[] | null => {
   return sections.length > 0 ? sections : null
 }
 
-const matchPlainTextHeading = (line: string, nextLine?: string): { title: string; consumeNext: boolean } | null => {
+const matchPlainTextHeading = (line: string, nextLine?: string): { title: string; consumeNext: boolean; kind: 'setext' | 'labeled' | 'numbered' | 'colon' } | null => {
   const trimmed = line.trim()
   if (!trimmed) return null
 
   if (nextLine && /^={3,}\s*$/.test(nextLine.trim()) && trimmed.length <= 80) {
-    return { title: trimmed, consumeNext: true }
+    if (isNonTopicHeadingTitle(trimmed)) return null
+    return { title: trimmed, consumeNext: true, kind: 'setext' }
   }
 
   const labeled = trimmed.match(LABELED_SECTION_RE)
   if (labeled) {
-    return { title: trimmed.replace(/\s+/g, ' '), consumeNext: false }
+    return { title: trimmed.replace(/\s+/g, ' '), consumeNext: false, kind: 'labeled' }
   }
 
   const numbered = trimmed.match(NUMBERED_SECTION_RE)
-  if (numbered && !trimmed.endsWith('.')) {
-    return { title: numbered[2].trim(), consumeNext: false }
+  if (numbered && !trimmed.endsWith('.') && isLikelyNumberedHeading(numbered[1], numbered[2], trimmed)) {
+    return { title: numbered[2].trim(), consumeNext: false, kind: 'numbered' }
   }
 
   const colonHeader = trimmed.match(COLON_HEADER_RE)
-  if (colonHeader) {
-    return { title: colonHeader[1].trim(), consumeNext: false }
+  if (colonHeader && !isNonTopicHeadingTitle(colonHeader[1])) {
+    return { title: colonHeader[1].trim(), consumeNext: false, kind: 'colon' }
   }
 
   return null
 }
 
 const extractStructuredTextSections = (lines: string[]): RawSection[] | null => {
-  const hits: { lineIndex: number; title: string; bodyStart: number }[] = []
+  const hits: { lineIndex: number; title: string; bodyStart: number; kind: 'setext' | 'labeled' | 'numbered' | 'colon' }[] = []
 
   for (let i = 0; i < lines.length; i += 1) {
     const match = matchPlainTextHeading(lines[i], lines[i + 1])
@@ -199,6 +251,7 @@ const extractStructuredTextSections = (lines: string[]): RawSection[] | null => 
         lineIndex: i,
         title: match.title,
         bodyStart: match.consumeNext ? i + 2 : i + 1,
+        kind: match.kind,
       })
       if (match.consumeNext) i += 1
     }
@@ -206,8 +259,15 @@ const extractStructuredTextSections = (lines: string[]): RawSection[] | null => 
 
   if (hits.length === 0) return null
 
-  return hits.map((hit, idx) => {
-    const nextLine = idx + 1 < hits.length ? hits[idx + 1].lineIndex : lines.length
+  // Explicit "Topic/Chapter/Module N:" headings define the topic structure;
+  // numbered lists, colon labels, and questions inside them are body content.
+  const labeledHits = hits.filter((hit) => hit.kind === 'labeled')
+  const effectiveHits = labeledHits.length >= 2
+    ? hits.filter((hit) => hit.kind === 'labeled' || hit.kind === 'setext')
+    : hits
+
+  return effectiveHits.map((hit, idx) => {
+    const nextLine = idx + 1 < effectiveHits.length ? effectiveHits[idx + 1].lineIndex : lines.length
     return {
       title: hit.title,
       subtopics: [],
@@ -385,6 +445,9 @@ export const analyzeCourseDocument = (
   if (topics.length <= 1) {
     limitations.push('Only one candidate topic was detected. Consider splitting or adding topics before approving your study plan.')
   }
+  if (topics.length > MAX_STUDY_PLAN_TOPICS) {
+    limitations.push(`Found ${topics.length} candidate topics, which exceeds the supported maximum of ${MAX_STUDY_PLAN_TOPICS} topics per study plan. Remove or merge topics in the outline editor before approving — nothing has been discarded.`)
+  }
 
   return {
     fileName: document.fileName,
@@ -459,6 +522,7 @@ export const addPlanTopic = (
 ): CourseStudyPlan => {
   const trimmed = title.trim()
   if (!trimmed) return plan
+  if (plan.topics.length >= MAX_STUDY_PLAN_TOPICS) return plan
   const nextIndex = plan.topics.length + 1
   const cleanTerms = keyTerms.map((term) => term.trim().toLowerCase()).filter(Boolean)
   const newTopic: CourseTopic = {
@@ -487,7 +551,7 @@ export const approveCoursePlan = (
   plan: CourseStudyPlan,
   approvedAt = new Date().toISOString(),
 ): CourseStudyPlan => {
-  if (plan.topics.length === 0 || plan.topics.some((topic) => topic.title.trim().length === 0)) {
+  if (plan.topics.length === 0 || plan.topics.length > MAX_STUDY_PLAN_TOPICS || plan.topics.some((topic) => topic.title.trim().length === 0)) {
     return plan
   }
   return {

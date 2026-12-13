@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   requestTopicStudyPackage,
   type TopicStudyPackage,
@@ -23,7 +23,8 @@ type CourseDiagnosticPanelProps = {
     topicId: string,
     foundational: DiagnosticQuestionResponse,
     applied: DiagnosticQuestionResponse,
-  ) => void
+  ) => Promise<boolean>
+  onContinue?: () => void
   isLoading: boolean
   error: string | null
 }
@@ -42,6 +43,7 @@ export function CourseDiagnosticPanel({
   packageCache,
   onPackageCached,
   onSubmit,
+  onContinue,
   isLoading,
   error,
 }: CourseDiagnosticPanelProps) {
@@ -49,8 +51,10 @@ export function CourseDiagnosticPanel({
   const currentTopic = topics[currentTopicIndex]
   const [isGenerating, setIsGenerating] = useState(false)
   const [genError, setGenError] = useState<string | null>(null)
+  const [genRetry, setGenRetry] = useState(0)
   const [responses, setResponses] = useState<Record<string, DiagnosticQuestionResponse>>({})
-  const [submitted, setSubmitted] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const submittingRef = useRef(false)
   const [lastCacheHit, setLastCacheHit] = useState(false)
 
   const sourceSlice = useMemo(
@@ -64,7 +68,7 @@ export function CourseDiagnosticPanel({
   )
 
   const cachedPackage = cacheKey ? packageCache[cacheKey] : undefined
-  const existingResult = topicResults[currentTopic.id]
+  const existingResult = currentTopic ? topicResults[currentTopic.id] : undefined
 
   const foundationalQuestion = cachedPackage?.questions?.find(
     (q: { difficulty: string; id: string; prompt: string }) => q.difficulty === 'foundational',
@@ -87,9 +91,18 @@ export function CourseDiagnosticPanel({
     currentAppliedResponse?.selectedReasoningId,
   )
 
-  const handleNextTopic = () => {
-    // The parent handles advancement via submission; this is a no-op safeguard
+  const missingParts: string[] = []
+  if (foundationalQuestion) {
+    if (!currentFoundationalResponse?.selectedOptionId) missingParts.push('foundational answer')
+    if (!currentFoundationalResponse?.selectedReasoningId) missingParts.push('foundational reasoning')
   }
+  if (appliedQuestion) {
+    if (!currentAppliedResponse?.selectedOptionId) missingParts.push('applied answer')
+    if (!currentAppliedResponse?.selectedReasoningId) missingParts.push('applied reasoning')
+  }
+
+  const completedCount = topics.filter((topic) => topicResults[topic.id]).length
+  const progressPct = topics.length > 0 ? Math.round((completedCount / topics.length) * 100) : 0
 
   useEffect(() => {
     if (!currentTopic || !sourceSlice || !sourceSlice.sufficient || !cacheKey || cachedPackage) return
@@ -119,9 +132,17 @@ export function CourseDiagnosticPanel({
       }
     }
     void loadPackage()
-  }, [currentTopic, sourceSlice, cacheKey, cachedPackage, isGenerating, sessionId, onPackageCached])
+    // genRetry re-runs generation when the student retries after a failure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTopic, sourceSlice, cacheKey, cachedPackage, isGenerating, sessionId, onPackageCached, genRetry])
 
-  if (!currentTopic || !foundationalQuestion || !appliedQuestion) return null
+  // A new topic (or a fresh diagnostic attempt) starts with a clean submit state.
+  useEffect(() => {
+    setIsSubmitting(false)
+    submittingRef.current = false
+  }, [currentTopic?.id])
+
+  if (!currentTopic) return null
 
   const updateResponse = (questionId: string, patch: Partial<DiagnosticQuestionResponse>) => {
     setResponses((prev) => {
@@ -131,12 +152,18 @@ export function CourseDiagnosticPanel({
   }
 
   const handleSubmit = async () => {
-    if (!foundationalQuestion || !appliedQuestion || !bothAnswered) return
-    setSubmitted(true)
-    onSubmit(currentTopic.id, currentFoundationalResponse, currentAppliedResponse)
+    if (submittingRef.current || !foundationalQuestion || !appliedQuestion || !bothAnswered) return
+    submittingRef.current = true
+    setIsSubmitting(true)
+    try {
+      // Advance only on a validated successful response: the parent returns
+      // false on API failure, leaving the student's answers intact for retry.
+      await onSubmit(currentTopic.id, currentFoundationalResponse, currentAppliedResponse)
+    } finally {
+      submittingRef.current = false
+      setIsSubmitting(false)
+    }
   }
-
-  const progressPct = topics.length > 0 ? Math.round(((currentTopicIndex + 1) / topics.length) * 100) : 0
 
   return (
     <section className="course-diagnostic-panel" aria-labelledby="course-diagnostic-title">
@@ -159,38 +186,58 @@ export function CourseDiagnosticPanel({
           </div>
         )}
 
-        {genError && (
-          <div className="upload-error" role="alert">
-            <strong>Unable to load topic questions</strong>
-            <p>{genError}</p>
-          </div>
-        )}
-
         <div className="diagnostic-progress">
           <div className="progress-label">
-            <span>Assessing topic {currentTopicIndex + 1} of {topics.length}</span>
+            <span>Topic {currentTopicIndex + 1} of {topics.length} Â· {completedCount} of {topics.length} topics assessed</span>
             <span>{progressPct}% complete</span>
           </div>
-          <div className="progress-bar" role="progressbar" aria-valuenow={currentTopicIndex + 1} aria-valuemin={1} aria-valuemax={topics.length}>
+          <div className="progress-bar" role="progressbar" aria-valuenow={completedCount} aria-valuemin={0} aria-valuemax={topics.length} aria-label="Diagnostic progress">
             <span style={{ width: `${progressPct}%` }} />
           </div>
         </div>
 
-        {isComplete ? (
+        {!foundationalQuestion || !appliedQuestion ? (
+          genError ? (
+            <div className="diagnostic-complete-card" role="alert">
+              <strong>Unable to load questions for "{currentTopic.title}"</strong>
+              <p>{genError}</p>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={isGenerating}
+                onClick={() => { setGenError(null); setGenRetry((n) => n + 1) }}
+              >
+                {isGenerating ? 'Retryingâ€¦' : 'Retry loading questions'}
+              </button>
+            </div>
+          ) : (
+            <div className="diagnostic-complete-card" role="status" aria-live="polite">
+              <strong>Preparing questions for "{currentTopic.title}"...</strong>
+              <p>Generating your foundational and applied diagnostic questions from your course material.</p>
+            </div>
+          )
+        ) : isComplete ? (
           <div className="diagnostic-complete-card">
-            <div className="complete-badge">✓ Assessed</div>
+            <div className="complete-badge">âœ“ Assessed</div>
             <p>
               You already completed the diagnostic for "{currentTopic.title}". Foundational:
-              {existingResult.foundational.outcome}. Applied: {existingResult.applied.outcome}.
+              {existingResult?.foundational.outcome ?? 'pending'}. Applied: {existingResult?.applied.outcome ?? 'pending'}.
             </p>
-            <button type="button" className="primary-button" onClick={() => {}}>Continue to next topic</button>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => onContinue?.()}
+              disabled={!onContinue}
+            >
+              {currentTopicIndex < topics.length - 1 ? 'Continue to next topic' : 'View diagnostic results'} <span>â†’</span>
+            </button>
           </div>
         ) : (
           <>
             <div className="diagnostic-instructions">
               <p>
                 Answer both checks below. Your answer and reasoning are evaluated independently.
-                This is a diagnostic, not a graded examination—there is no passing score.
+                This is a diagnostic, not a graded examinationâ€”there is no passing score.
               </p>
             </div>
 
@@ -213,6 +260,7 @@ export function CourseDiagnosticPanel({
                         type="radio"
                         name={`foundational-answer-${currentTopic.id}`}
                         checked={currentFoundationalResponse?.selectedOptionId === option.id}
+                        disabled={isSubmitting}
                         onChange={() => updateResponse(foundationalQuestion.id, { selectedOptionId: option.id })}
                       />
                       <span className="answer-letter">{option.label}</span>
@@ -237,6 +285,7 @@ export function CourseDiagnosticPanel({
                         type="radio"
                         name={`foundational-reasoning-${currentTopic.id}`}
                         checked={currentFoundationalResponse?.selectedReasoningId === option.id}
+                        disabled={isSubmitting}
                         onChange={() => updateResponse(foundationalQuestion.id, { selectedReasoningId: option.id })}
                       />
                       <span><strong>{option.label}</strong><small>{option.text}</small></span>
@@ -265,6 +314,7 @@ export function CourseDiagnosticPanel({
                         type="radio"
                         name={`applied-answer-${currentTopic.id}`}
                         checked={currentAppliedResponse?.selectedOptionId === option.id}
+                        disabled={isSubmitting}
                         onChange={() => updateResponse(appliedQuestion.id, { selectedOptionId: option.id })}
                       />
                       <span className="answer-letter">{option.label}</span>
@@ -289,6 +339,7 @@ export function CourseDiagnosticPanel({
                         type="radio"
                         name={`applied-reasoning-${currentTopic.id}`}
                         checked={currentAppliedResponse?.selectedReasoningId === option.id}
+                        disabled={isSubmitting}
                         onChange={() => updateResponse(appliedQuestion.id, { selectedReasoningId: option.id })}
                       />
                       <span><strong>{option.label}</strong><small>{option.text}</small></span>
@@ -303,15 +354,31 @@ export function CourseDiagnosticPanel({
                 type="button"
                 className="primary-button"
                 onClick={handleSubmit}
-                disabled={!bothAnswered || isGenerating || isLoading}
+                disabled={!bothAnswered || isGenerating || isLoading || isSubmitting}
+                aria-describedby={!bothAnswered ? 'diagnostic-submit-hint' : undefined}
               >
-                {submitted ? 'Recording…' : 'Submit diagnostic answers <span>→</span>'}
+                {isSubmitting || isLoading
+                  ? 'Submittingâ€¦'
+                  : error
+                    ? 'Retry submission <span>â†’</span>'
+                    : 'Submit diagnostic answers <span>â†’</span>'}
               </button>
+              {!bothAnswered && missingParts.length > 0 && (
+                <p className="diagnostic-submit-hint" id="diagnostic-submit-hint" role="status">
+                  Choose an answer <strong>and</strong> reasoning for both checks.
+                  Still needed: {missingParts.join(', ')}.
+                </p>
+              )}
+              {bothAnswered && !isSubmitting && !error && currentTopicIndex < topics.length - 1 && (
+                <p className="diagnostic-submit-hint" role="status">
+                  Ready â€” submitting advances to topic {currentTopicIndex + 2} of {topics.length}.
+                </p>
+              )}
             </div>
           </>
         )}
 
-        {currentTopicIndex < topics.length - 1 && !isComplete && !submitted && (
+        {currentTopicIndex < topics.length - 1 && !isComplete && !isSubmitting && (
           <div className="diagnostic-nav-hint">
             After submitting, you will continue to topic {currentTopicIndex + 2} of {topics.length}.
           </div>

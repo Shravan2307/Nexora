@@ -63,6 +63,7 @@ export type ApiErrorCode =
   | 'LIMIT_REACHED'
   | 'INVALID_RESPONSE'
   | 'REQUEST_ERROR'
+  | 'QUESTION_NOT_FOUND'
 
 export type TopicStudyFetchResult =
   | { ok: true; data: TopicStudyPackage; cacheHit?: boolean }
@@ -175,6 +176,14 @@ const mapErrorResponse = async (
     return {
       code: 'UNAVAILABLE',
       message: errBody.message ?? fallbackUnavailableMessage,
+    }
+  }
+  if (errBody.error === 'QUESTION_NOT_FOUND') {
+    return {
+      code: 'QUESTION_NOT_FOUND',
+      message:
+        errBody.message
+        ?? 'The server no longer has this topic’s questions (for example after a backend restart). They will be regenerated — please review your answers and submit again.',
     }
   }
   if (errBody.error === 'NO_RETRIEVAL_CONTEXT') {
